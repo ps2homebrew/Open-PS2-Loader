@@ -93,11 +93,29 @@ void rmDrawQuad(rm_quad_t *q);
 /** Queues a specified pixmap (tinted with colour) to be rendered on specified position */
 void rmDrawPixmap(GSTEXTURE *txt, int x, int y, short aligned, int w, int h, short scaled, u64 color);
 
+/** Queues a pixmap with rounded corners (radius up to min(w,h)/2 for 100% circular) */
+void rmDrawRoundedPixmap(GSTEXTURE *txt, int x, int y, int w, int h, int radius, short scaled, u64 color);
+
 void rmDrawOverlayPixmap(GSTEXTURE *overlay, int x, int y, short aligned, int w, int h, short scaled, u64 color,
                          GSTEXTURE *inlay, int ulx, int uly, int urx, int ury, int blx, int bly, int brx, int bry);
 
 /** Queues a opaque rectangle to be rendered */
 void rmDrawRect(int x, int y, int w, int h, u64 color);
+
+/** Queues a Gouraud-shaded gradient rectangle */
+void rmDrawGradientRect(int x, int y, int w, int h, u64 colTL, u64 colTR, u64 colBL, u64 colBR);
+
+/** Queues a filled rectangle with rounded corners */
+void rmDrawRoundedRect(int x, int y, int w, int h, int radius, u64 color);
+
+/** Queues a bordered rectangle outline to be rendered */
+void rmDrawBorderRect(int x, int y, int w, int h, int left, int right, int top, int bottom, u64 color);
+
+/** Sets hardware scissor clipping rectangle in virtual 640x480 coordinates */
+void rmSetScissor(int x, int y, int w, int h);
+
+/** Resets hardware scissor clipping to full screen */
+void rmResetScissor(void);
 
 /** Queues a single color line to be rendered */
 void rmDrawLine(int x1, int y1, int x2, int y2, u64 color);

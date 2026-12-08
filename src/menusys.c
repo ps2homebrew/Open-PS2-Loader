@@ -11,6 +11,7 @@
 #include "include/fntsys.h"
 #include "include/lang.h"
 #include "include/themes.h"
+#include "include/oplui.h"
 #include "include/pad.h"
 #include "include/gui.h"
 #include "include/guigame.h"
@@ -753,7 +754,7 @@ void menuSetSelectedItem(menu_item_t *item)
 
 void menuRenderMenu()
 {
-    guiDrawBGPlasma();
+    thmDrawDialogBackground();
 
     if (!mainMenu)
         return;
@@ -772,12 +773,13 @@ void menuRenderMenu()
             sitem = count;
     }
 
+    int dlgFont = thmGetDialogFont();
     int spacing = 25;
     int y = (gTheme->usedHeight >> 1) - (spacing * (count >> 1));
     int cp = 0; // current position
     for (it = mainMenu; it; it = it->next, cp++) {
         // render, advance
-        fntRenderString(gTheme->fonts[0], 320, y, ALIGN_CENTER, 0, 0, submenuItemGetText(&it->item), (cp == sitem) ? gTheme->selTextColor : gTheme->textColor);
+        fntRenderString(dlgFont, 320, y, ALIGN_CENTER, 0, 0, submenuItemGetText(&it->item), (cp == sitem) ? gTheme->selTextColor : gTheme->textColor);
         y += spacing;
         if (cp == (MENU_ABOUT - 1))
             y += spacing / 2;
@@ -990,46 +992,165 @@ void menuRenderMain(void)
     item_list_t *list = selected_item->item->userdata;
 
     if (list->mode == APP_MODE) {
-        menuRenderElements(gTheme->appsMainElems.first);
         gTheme->itemsList = gTheme->appsItemsList;
+        if (opluiHasScreen(OPLUI_SCREEN_APPS_MAIN)) {
+            _menuRequestConfig();
+            WaitSema(menuSemaId);
+            opluiRenderScreen(OPLUI_SCREEN_APPS_MAIN, selected_item, itemConfig);
+            SignalSema(menuSemaId);
+        } else if (opluiIsReady() && gTheme->useDefault) {
+            _menuRequestConfig();
+            WaitSema(menuSemaId);
+            opluiRenderDefaultMain(selected_item, itemConfig);
+            SignalSema(menuSemaId);
+        } else {
+            menuRenderElements(gTheme->appsMainElems.first);
+        }
     } else {
-        menuRenderElements(gTheme->mainElems.first);
         gTheme->itemsList = gTheme->gamesItemsList;
+        if (opluiHasScreen(OPLUI_SCREEN_MAIN)) {
+            _menuRequestConfig();
+            WaitSema(menuSemaId);
+            opluiRenderScreen(OPLUI_SCREEN_MAIN, selected_item, itemConfig);
+            SignalSema(menuSemaId);
+        } else if (opluiIsReady() && gTheme->useDefault) {
+            _menuRequestConfig();
+            WaitSema(menuSemaId);
+            opluiRenderDefaultMain(selected_item, itemConfig);
+            SignalSema(menuSemaId);
+        } else {
+            menuRenderElements(gTheme->mainElems.first);
+        }
+    }
+}
+
+static void menuStepV(int delta)
+{
+    if (delta > 0) {
+        for (int i = 0; i < delta; i++)
+            menuNextV();
+    } else if (delta < 0) {
+        for (int i = 0; i < -delta; i++)
+            menuPrevV();
     }
 }
 
 void menuHandleInputMain()
 {
-    if (getKey(KEY_LEFT)) {
-        menuPrevH();
-    } else if (getKey(KEY_RIGHT)) {
-        menuNextH();
-    } else if (getKey(KEY_UP)) {
-        menuPrevV();
-    } else if (getKey(KEY_DOWN)) {
-        menuNextV();
-    } else if (getKeyOn(KEY_CROSS)) {
-        selected_item->item->execCross(selected_item->item);
-    } else if (getKeyOn(KEY_TRIANGLE)) {
-        selected_item->item->execTriangle(selected_item->item);
-    } else if (getKeyOn(KEY_CIRCLE)) {
-        selected_item->item->execCircle(selected_item->item);
-    } else if (getKeyOn(KEY_SQUARE)) {
-        selected_item->item->execSquare(selected_item->item);
-    } else if (getKeyOn(KEY_START)) {
-        // reinit main menu - show/hide items valid in the active context
-        menuInitMainMenu();
-        guiSwitchScreen(GUI_SCREEN_MENU);
-    } else if (getKeyOn(KEY_SELECT)) {
-        selected_item->item->refresh(selected_item->item);
-    } else if (getKey(KEY_L1)) {
-        menuPrevPage();
-    } else if (getKey(KEY_R1)) {
-        menuNextPage();
-    } else if (getKeyOn(KEY_L2)) { // home
-        menuFirstPage();
-    } else if (getKeyOn(KEY_R2)) { // end
-        menuLastPage();
+    int navMode = opluiGetNavMode();
+
+    if (navMode == OPLUI_NAV_HORIZONTAL) {
+        if (opluiIsTabsFocused()) {
+            if (getKey(KEY_LEFT)) {
+                menuPrevH();
+            } else if (getKey(KEY_RIGHT)) {
+                menuNextH();
+            } else if (getKey(KEY_DOWN) || getKeyOn(gSelectButton)) {
+                opluiSetTabsFocused(0);
+                sfxPlay(SFX_CURSOR);
+            } else if (getKeyOn(KEY_START)) {
+                opluiSetTabsFocused(0);
+                menuInitMainMenu();
+                guiSwitchScreen(GUI_SCREEN_MENU);
+            }
+            return;
+        }
+
+        if (getKey(KEY_LEFT)) {
+            menuPrevV();
+        } else if (getKey(KEY_RIGHT)) {
+            menuNextV();
+        } else if (getKey(KEY_UP)) {
+            opluiSetTabsFocused(1);
+            sfxPlay(SFX_CURSOR);
+        } else if (getKeyOn(KEY_CROSS)) {
+            selected_item->item->execCross(selected_item->item);
+        } else if (getKeyOn(KEY_TRIANGLE)) {
+            selected_item->item->execTriangle(selected_item->item);
+        } else if (getKeyOn(KEY_CIRCLE)) {
+            selected_item->item->execCircle(selected_item->item);
+        } else if (getKeyOn(KEY_SQUARE)) {
+            selected_item->item->execSquare(selected_item->item);
+        } else if (getKeyOn(KEY_START)) {
+            menuInitMainMenu();
+            guiSwitchScreen(GUI_SCREEN_MENU);
+        } else if (getKeyOn(KEY_SELECT)) {
+            selected_item->item->refresh(selected_item->item);
+        } else if (getKey(KEY_L1)) {
+            menuPrevH();
+        } else if (getKey(KEY_R1)) {
+            menuNextH();
+        } else if (getKeyOn(KEY_L2)) {
+            menuFirstPage();
+        } else if (getKeyOn(KEY_R2)) {
+            menuLastPage();
+        }
+    } else if (navMode == OPLUI_NAV_GRID) {
+        int cols = opluiGetGridColumns();
+        if (cols < 1)
+            cols = 4;
+        if (getKey(KEY_LEFT)) {
+            menuPrevV();
+        } else if (getKey(KEY_RIGHT)) {
+            menuNextV();
+        } else if (getKey(KEY_UP)) {
+            menuStepV(-cols);
+        } else if (getKey(KEY_DOWN)) {
+            menuStepV(cols);
+        } else if (getKeyOn(KEY_CROSS)) {
+            selected_item->item->execCross(selected_item->item);
+        } else if (getKeyOn(KEY_TRIANGLE)) {
+            selected_item->item->execTriangle(selected_item->item);
+        } else if (getKeyOn(KEY_CIRCLE)) {
+            selected_item->item->execCircle(selected_item->item);
+        } else if (getKeyOn(KEY_SQUARE)) {
+            selected_item->item->execSquare(selected_item->item);
+        } else if (getKeyOn(KEY_START)) {
+            menuInitMainMenu();
+            guiSwitchScreen(GUI_SCREEN_MENU);
+        } else if (getKeyOn(KEY_SELECT)) {
+            selected_item->item->refresh(selected_item->item);
+        } else if (getKey(KEY_L1)) {
+            menuPrevH();
+        } else if (getKey(KEY_R1)) {
+            menuNextH();
+        } else if (getKeyOn(KEY_L2)) {
+            menuFirstPage();
+        } else if (getKeyOn(KEY_R2)) {
+            menuLastPage();
+        }
+    } else {
+        if (getKey(KEY_LEFT)) {
+            menuPrevH();
+        } else if (getKey(KEY_RIGHT)) {
+            menuNextH();
+        } else if (getKey(KEY_UP)) {
+            menuPrevV();
+        } else if (getKey(KEY_DOWN)) {
+            menuNextV();
+        } else if (getKeyOn(KEY_CROSS)) {
+            selected_item->item->execCross(selected_item->item);
+        } else if (getKeyOn(KEY_TRIANGLE)) {
+            selected_item->item->execTriangle(selected_item->item);
+        } else if (getKeyOn(KEY_CIRCLE)) {
+            selected_item->item->execCircle(selected_item->item);
+        } else if (getKeyOn(KEY_SQUARE)) {
+            selected_item->item->execSquare(selected_item->item);
+        } else if (getKeyOn(KEY_START)) {
+            // reinit main menu - show/hide items valid in the active context
+            menuInitMainMenu();
+            guiSwitchScreen(GUI_SCREEN_MENU);
+        } else if (getKeyOn(KEY_SELECT)) {
+            selected_item->item->refresh(selected_item->item);
+        } else if (getKey(KEY_L1)) {
+            menuPrevPage();
+        } else if (getKey(KEY_R1)) {
+            menuNextPage();
+        } else if (getKeyOn(KEY_L2)) { // home
+            menuFirstPage();
+        } else if (getKeyOn(KEY_R2)) { // end
+            menuLastPage();
+        }
     }
 
     // Last Played Auto Start
@@ -1048,11 +1169,35 @@ void menuRenderInfo(void)
     item_list_t *list = selected_item->item->userdata;
 
     if (list->mode == APP_MODE) {
-        menuRenderElements(gTheme->appsInfoElems.first);
         gTheme->itemsList = gTheme->appsItemsList;
+        if (opluiHasScreen(OPLUI_SCREEN_APPS_INFO)) {
+            _menuRequestConfig();
+            WaitSema(menuSemaId);
+            opluiRenderScreen(OPLUI_SCREEN_APPS_INFO, selected_item, itemConfig);
+            SignalSema(menuSemaId);
+        } else if (opluiIsReady() && gTheme->useDefault) {
+            _menuRequestConfig();
+            WaitSema(menuSemaId);
+            opluiRenderDefaultInfo(selected_item, itemConfig);
+            SignalSema(menuSemaId);
+        } else {
+            menuRenderElements(gTheme->appsInfoElems.first);
+        }
     } else {
-        menuRenderElements(gTheme->infoElems.first);
         gTheme->itemsList = gTheme->gamesItemsList;
+        if (opluiHasScreen(OPLUI_SCREEN_INFO)) {
+            _menuRequestConfig();
+            WaitSema(menuSemaId);
+            opluiRenderScreen(OPLUI_SCREEN_INFO, selected_item, itemConfig);
+            SignalSema(menuSemaId);
+        } else if (opluiIsReady() && gTheme->useDefault) {
+            _menuRequestConfig();
+            WaitSema(menuSemaId);
+            opluiRenderDefaultInfo(selected_item, itemConfig);
+            SignalSema(menuSemaId);
+        } else {
+            menuRenderElements(gTheme->infoElems.first);
+        }
     }
 }
 
@@ -1085,7 +1230,7 @@ void menuHandleInputInfo()
 
 void menuRenderGameMenu()
 {
-    guiDrawBGPlasma();
+    thmDrawDialogBackground();
 
     if (!gameMenu)
         return;
@@ -1219,7 +1364,7 @@ void menuHandleInputGameMenu()
 
 void menuRenderAppMenu()
 {
-    guiDrawBGPlasma();
+    thmDrawDialogBackground();
 
     if (!appMenu)
         return;

@@ -346,6 +346,87 @@ void rmDrawPixmap(GSTEXTURE *txt, int x, int y, short aligned, int w, int h, sho
     rmDrawQuad(&quad);
 }
 
+void rmDrawRoundedPixmap(GSTEXTURE *txt, int x, int y, int w, int h, int radius, short scaled, u64 color)
+{
+    if (!txt || !txt->Mem || w <= 0 || h <= 0)
+        return;
+
+    if (radius <= 1) {
+        rmDrawPixmap(txt, x, y, ALIGN_NONE, w, h, scaled, color);
+        return;
+    }
+
+    int maxR = (w < h ? w : h) / 2;
+    if (radius > maxR)
+        radius = maxR;
+
+    float sx = (float)X_SCALE(x) + fRenderXOff;
+    float sy = (float)Y_SCALE(y) + fRenderYOff;
+    float sw = (scaled & SCALING_RATIO) ? (float)(X_SCALE(w * iAspectWidth) >> 2) : (float)X_SCALE(w);
+    float sh = (float)Y_SCALE(h);
+
+    if ((txt->PSM == GS_PSM_CT32) || (txt->Clut && txt->ClutPSM == GS_PSM_CT32)) {
+        gsGlobal->PrimAlphaEnable = GS_SETTING_ON;
+        gsKit_set_test(gsGlobal, GS_ATEST_ON);
+    } else {
+        gsGlobal->PrimAlphaEnable = GS_SETTING_OFF;
+        gsKit_set_test(gsGlobal, GS_ATEST_OFF);
+    }
+
+    gsKit_TexManager_bind(gsGlobal, txt);
+
+    float texW = (float)txt->Width;
+    float texH = (float)txt->Height;
+
+    // Middle full-width band
+    if (h > radius * 2) {
+        float y0 = sy + sh * ((float)radius / (float)h);
+        float y1 = sy + sh * ((float)(h - radius) / (float)h);
+        float v0 = texH * ((float)radius / (float)h);
+        float v1 = texH * ((float)(h - radius) / (float)h);
+        gsKit_prim_sprite_texture(gsGlobal, txt, sx, y0, 0.0f, v0, sx + sw, y1, texW, v1, order, color);
+        order++;
+    }
+
+    // Rounded top & bottom caps (1px or 2px horizontal slices for smooth curves & fast GS draw)
+    int step = (radius > 24) ? 2 : 1;
+    int r2 = radius * radius;
+    for (int i = 0; i < radius; i += step) {
+        int dy = radius - i;
+        int dx = 0;
+        int dy2 = dy * dy;
+        while ((dx + 1) * (dx + 1) + dy2 <= r2)
+            dx++;
+        int inset = radius - dx;
+        int stripH = (i + step <= radius) ? step : (radius - i);
+        int rw = w - inset * 2;
+        if (rw <= 0)
+            continue;
+
+        float fx0 = sx + sw * ((float)inset / (float)w);
+        float fx1 = sx + sw * ((float)(w - inset) / (float)w);
+        float u0 = texW * ((float)inset / (float)w);
+        float u1 = texW * ((float)(w - inset) / (float)w);
+
+        // Top strip
+        float ty0 = sy + sh * ((float)i / (float)h);
+        float ty1 = sy + sh * ((float)(i + stripH) / (float)h);
+        float tv0 = texH * ((float)i / (float)h);
+        float tv1 = texH * ((float)(i + stripH) / (float)h);
+        gsKit_prim_sprite_texture(gsGlobal, txt, fx0, ty0, u0, tv0, fx1, ty1, u1, tv1, order, color);
+        order++;
+
+        // Bottom strip
+        int bi = h - i - stripH;
+        float by0 = sy + sh * ((float)bi / (float)h);
+        float by1 = sy + sh * ((float)(bi + stripH) / (float)h);
+        float bv0 = texH * ((float)bi / (float)h);
+        float bv1 = texH * ((float)(bi + stripH) / (float)h);
+        gsKit_prim_sprite_texture(gsGlobal, txt, fx0, by0, u0, bv0, fx1, by1, u1, bv1, order, color);
+        order++;
+    }
+}
+
 void rmDrawOverlayPixmap(GSTEXTURE *overlay, int x, int y, short aligned, int w, int h, short scaled, u64 color,
                          GSTEXTURE *inlay, int ulx, int uly, int urx, int ury, int blx, int bly, int brx, int bry)
 {
@@ -390,6 +471,93 @@ void rmDrawRect(int x, int y, int w, int h, u64 color)
     gsGlobal->PrimAlphaEnable = GS_SETTING_ON;
     gsKit_prim_sprite(gsGlobal, fx, fy, fx + fw, fy + fh, order, color);
     order++;
+}
+
+void rmDrawGradientRect(int x, int y, int w, int h, u64 colTL, u64 colTR, u64 colBL, u64 colBR)
+{
+    float fx0 = X_SCALE(x) + fRenderXOff;
+    float fy0 = Y_SCALE(y) + fRenderYOff;
+    float fx1 = fx0 + X_SCALE(w);
+    float fy1 = fy0 + Y_SCALE(h);
+
+    gsGlobal->PrimAlphaEnable = GS_SETTING_ON;
+    gsKit_prim_quad_gouraud(gsGlobal,
+                            fx0, fy0, fx1, fy0,
+                            fx0, fy1, fx1, fy1,
+                            order, colTL, colTR, colBL, colBR);
+    order++;
+}
+
+void rmDrawRoundedRect(int x, int y, int w, int h, int radius, u64 color)
+{
+    if (radius <= 1 || w <= 2 || h <= 2) {
+        rmDrawRect(x, y, w, h, color);
+        return;
+    }
+
+    int maxR = (w < h ? w : h) / 2;
+    if (radius > maxR)
+        radius = maxR;
+
+    // Middle vertical band (full width)
+    if (h > radius * 2)
+        rmDrawRect(x, y + radius, w, h - radius * 2, color);
+
+    // Top and bottom rounded caps (fast horizontal scanline strips, zero texture overhead)
+    for (int i = 0; i < radius; i++) {
+        int dy = radius - i;
+        int dx = 0;
+        int r2 = radius * radius;
+        int dy2 = dy * dy;
+        while ((dx + 1) * (dx + 1) + dy2 <= r2)
+            dx++;
+        int inset = radius - dx;
+        int rw = w - inset * 2;
+        if (rw > 0) {
+            rmDrawRect(x + inset, y + i, rw, 1, color);
+            rmDrawRect(x + inset, y + h - 1 - i, rw, 1, color);
+        }
+    }
+}
+
+void rmDrawBorderRect(int x, int y, int w, int h, int left, int right, int top, int bottom, u64 color)
+{
+    if (top > 0)
+        rmDrawRect(x, y, w, top, color);
+    if (bottom > 0)
+        rmDrawRect(x, y + h - bottom, w, bottom, color);
+    if (left > 0)
+        rmDrawRect(x, y + top, left, h - top - bottom, color);
+    if (right > 0)
+        rmDrawRect(x + w - right, y + top, right, h - top - bottom, color);
+}
+
+void rmSetScissor(int x, int y, int w, int h)
+{
+    int x0 = X_SCALE(x) + iDisplayXOff;
+    int y0 = Y_SCALE(y) + iDisplayYOff;
+    int x1 = X_SCALE(x + w) + iDisplayXOff - 1;
+    int y1 = Y_SCALE(y + h) + iDisplayYOff - 1;
+
+    if (x0 < 0)
+        x0 = 0;
+    if (y0 < 0)
+        y0 = 0;
+    if (x1 >= gsGlobal->Width)
+        x1 = gsGlobal->Width - 1;
+    if (y1 >= gsGlobal->Height)
+        y1 = gsGlobal->Height - 1;
+    if (x1 < x0)
+        x1 = x0;
+    if (y1 < y0)
+        y1 = y0;
+
+    gsKit_set_scissor(gsGlobal, GS_SETREG_SCISSOR(x0, x1, y0, y1));
+}
+
+void rmResetScissor(void)
+{
+    gsKit_set_scissor(gsGlobal, GS_SCISSOR_RESET);
 }
 
 void rmDrawLine(int x1, int y1, int x2, int y2, u64 color)

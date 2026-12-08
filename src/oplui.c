@@ -1,0 +1,1619 @@
+#include "include/opl.h"
+#include "include/oplui.h"
+#include "include/util.h"
+#include "include/renderman.h"
+#include "include/fntsys.h"
+#include "include/themes.h"
+#include "include/textures.h"
+#include "include/texcache.h"
+#include "include/gui.h"
+#include "include/pad.h"
+#include "include/lang.h"
+#include "include/iosupport.h"
+#include "include/ioman.h"
+
+#include <libcdvd.h>
+#include <malloc.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+#define CLAY_DISABLE_SIMD
+#define CLAY_IMPLEMENTATION
+#include "thirdparty/clay.h"
+
+#define OPLUI_MAX_ELEMENTS        192
+#define OPLUI_MAX_TEXT_WORDS      512
+#define OPLUI_TEXT_BUF_SIZE       256
+#define OPLUI_DEFAULT_LINE_HEIGHT 18
+#define OPLUI_MAX_DEPTH           24
+#define OPLUI_STR_POOL_SLOTS      48
+#define OPLUI_STR_POOL_LEN        128
+#define OPLUI_IMAGE_CMD_SLOTS     64
+
+typedef struct
+{
+    GSTEXTURE *tex;
+    image_texture_t *overlay; // Optional isometric case overlay (rmDrawOverlayPixmap)
+    u64 tint;
+    uint8_t resizeMode;
+    uint8_t borderRadius;
+    uint8_t borderRadiusPct;
+} RNImageDrawCmd;
+
+typedef struct
+{
+    RNThemeHeader header;
+    RNStyle *styles;
+    RNNode *nodes;
+    GSTEXTURE *images;
+    char *strings;
+    image_cache_t *artCaches[RN_IMG_COUNT];
+} RNThemeData;
+
+typedef struct
+{
+    RNThemeData *theme;
+    menu_list_t *menu;
+    submenu_list_t *item;
+    config_set_t *itemConfig;
+    int isSelected;
+    int depth;
+    uint32_t instanceCounter;
+    float focusAnimT;
+} RNRenderCtx;
+
+static void *opluiArenaMem = NULL;
+static Clay_Context *opluiContext = NULL;
+
+static char opluiStrPool[OPLUI_STR_POOL_SLOTS][OPLUI_STR_POOL_LEN];
+static int opluiStrPoolNext = 0;
+
+static RNImageDrawCmd opluiImgCmdPool[OPLUI_IMAGE_CMD_SLOTS];
+static int opluiImgCmdNext = 0;
+
+static int opluiLastSelectedId = -1;
+static float opluiFocusAnim = 1.0f;
+static int opluiTabsFocused = 0;
+
+static char opluiClockBuf[16] = "00:00";
+static int opluiClockFrame = 0;
+
+static float rnEaseOut(float t)
+{
+    if (t <= 0.0f)
+        return 0.0f;
+    if (t >= 1.0f)
+        return 1.0f;
+    float inv = 1.0f - t;
+    return 1.0f - inv * inv * inv;
+}
+
+static u64 rnColorToGS(RNColor c)
+{
+    unsigned int a = ((unsigned int)c.a * 0x80u) / 255u;
+    if (a > 0x80u)
+        a = 0x80u;
+    return GS_SETREG_RGBA(c.r, c.g, c.b, a);
+}
+
+static Clay_Color rnColorToClay(RNColor c, uint8_t opacity)
+{
+    float op = (opacity > 0) ? ((float)opacity / 255.0f) : 1.0f;
+    Clay_Color out = {(float)c.r, (float)c.g, (float)c.b, (float)c.a * op};
+    return out;
+}
+
+static RNColor rnGStoColor(u64 gsCol)
+{
+    uint8_t r = (uint8_t)(gsCol & 0xFFu);
+    uint8_t g = (uint8_t)((gsCol >> 8) & 0xFFu);
+    uint8_t b = (uint8_t)((gsCol >> 16) & 0xFFu);
+    uint8_t a = (uint8_t)((gsCol >> 24) & 0xFFu);
+    uint8_t a255 = (a >= 0x80u) ? 255u : (uint8_t)(((unsigned int)a * 255u) / 128u);
+    RNColor c = {r, g, b, a255};
+    return c;
+}
+
+static u64 rnClayColorToGS(Clay_Color c)
+{
+    unsigned int r = (unsigned int)c.r;
+    unsigned int g = (unsigned int)c.g;
+    unsigned int b = (unsigned int)c.b;
+    unsigned int a = ((unsigned int)c.a * 0x80u) / 255u;
+    if (r > 255)
+        r = 255;
+    if (g > 255)
+        g = 255;
+    if (b > 255)
+        b = 255;
+    if (a > 0x80u)
+        a = 0x80u;
+    return GS_SETREG_RGBA(r, g, b, a);
+}
+
+static int rnResolveRadius(int w, int h, uint8_t radius, uint8_t isPct)
+{
+    if (radius == 0 || w <= 0 || h <= 0)
+        return 0;
+    int minDim = (w < h) ? w : h;
+    int maxR = minDim / 2;
+    if (isPct) {
+        if (radius >= 50)
+            return maxR;
+        int r = (minDim * (int)radius) / 100;
+        return (r > maxR) ? maxR : r;
+    }
+    return ((int)radius > maxR) ? maxR : (int)radius;
+}
+
+static void rnHandleError(Clay_ErrorData errorData)
+{
+    (void)errorData;
+}
+
+static Clay_Dimensions rnMeasureText(Clay_StringSlice text, Clay_TextElementConfig *config, void *userData)
+{
+    (void)userData;
+    char buf[OPLUI_TEXT_BUF_SIZE];
+    int len = text.length;
+    if (len < 0)
+        len = 0;
+    if (len >= (int)sizeof(buf))
+        len = (int)sizeof(buf) - 1;
+
+    memcpy(buf, text.chars, len);
+    buf[len] = '\0';
+
+    int fontId = (config && config->fontId < THM_MAX_FONTS && gTheme) ? gTheme->fonts[config->fontId] : FNT_DEFAULT;
+    // fntCalcDimensions returns native screen pixels; convert to virtual 640x480 for Clay layout
+    int width = rmUnScaleX(fntCalcDimensions(fontId, buf));
+    int height = (config && config->lineHeight > 0) ? config->lineHeight : OPLUI_DEFAULT_LINE_HEIGHT;
+
+    Clay_Dimensions dims = {(float)width, (float)height};
+    return dims;
+}
+
+static Clay_String rnPoolString(const char *str)
+{
+    if (!str)
+        str = "";
+    if (opluiStrPoolNext >= OPLUI_STR_POOL_SLOTS) {
+        Clay_String s = {.isStaticallyAllocated = false, .length = (int32_t)strlen(str), .chars = str};
+        return s;
+    }
+
+    char *dst = opluiStrPool[opluiStrPoolNext++];
+    strncpy(dst, str, OPLUI_STR_POOL_LEN - 1);
+    dst[OPLUI_STR_POOL_LEN - 1] = '\0';
+
+    Clay_String s = {.isStaticallyAllocated = false, .length = (int32_t)strlen(dst), .chars = dst};
+    return s;
+}
+
+static RNImageDrawCmd *rnAllocImgCmd(void)
+{
+    if (opluiImgCmdNext >= OPLUI_IMAGE_CMD_SLOTS)
+        return NULL;
+    RNImageDrawCmd *cmd = &opluiImgCmdPool[opluiImgCmdNext++];
+    memset(cmd, 0, sizeof(*cmd));
+    return cmd;
+}
+
+static const char *rnGetString(RNThemeData *td, uint32_t offset)
+{
+    if (!td || !td->strings || offset >= td->header.stringTableSize)
+        return "";
+    return td->strings + offset;
+}
+
+static void rnUpdateClock(void)
+{
+    if ((opluiClockFrame++ % 60) != 0)
+        return;
+
+    sceCdCLOCK clk;
+    if (sceCdReadClock(&clk) != 0) {
+        int hh = ((clk.hour >> 4) & 0x0F) * 10 + (clk.hour & 0x0F);
+        int mm = ((clk.minute >> 4) & 0x0F) * 10 + (clk.minute & 0x0F);
+        snprintf(opluiClockBuf, sizeof(opluiClockBuf), "%02d:%02d", hh % 24, mm % 60);
+    }
+}
+
+// Draws a texture inside box (x,y,w,h) honoring React Native resizeMode and 16:9 widescreen aspect ratio (never squished!)
+static void rnDrawImageInBox(const RNImageDrawCmd *img, int x, int y, int w, int h)
+{
+    if (!img || !img->tex || !img->tex->Mem || w <= 0 || h <= 0)
+        return;
+
+    GSTEXTURE *tex = img->tex;
+
+    // Isometric case overlay mode (e.g. PS2 DVD case around cover art)
+    if (img->overlay && img->overlay->source.Mem) {
+        image_texture_t *ov = img->overlay;
+        int cx = x + (w / 2);
+        int cy = y + (h / 2);
+        rmDrawOverlayPixmap(&ov->source, cx, cy, ALIGN_CENTER, DIM_UNDEF, DIM_UNDEF, SCALING_RATIO, gDefaultCol,
+                            tex, ov->upperLeft_x, ov->upperLeft_y, ov->upperRight_x, ov->upperRight_y,
+                            ov->lowerLeft_x, ov->lowerLeft_y, ov->lowerRight_x, ov->lowerRight_y);
+        return;
+    }
+
+    int drawX = x;
+    int drawY = y;
+    int drawW = w;
+    int drawH = h;
+    short scaling = SCALING_NONE;
+
+    if (img->resizeMode == RN_RESIZE_STRETCH) {
+        scaling = SCALING_NONE;
+    } else if (img->resizeMode == RN_RESIZE_CENTER) {
+        // Native texture size centered in box, aspect-corrected for 16:9
+        int natW = rmWideScale(tex->Width);
+        int natH = tex->Height;
+        drawW = natW;
+        drawH = natH;
+        drawX = x + (w - drawW) / 2;
+        drawY = y + (h - drawH) / 2;
+        scaling = SCALING_NONE;
+    } else {
+        // RN_RESIZE_CONTAIN (or COVER): preserve real texture aspect ratio + 16:9 widescreen correction!
+        float aspectTexW = (float)rmWideScale(tex->Width);
+        float aspectTexH = (float)tex->Height;
+        if (aspectTexW > 0.0f && aspectTexH > 0.0f) {
+            float scaleW = (float)w / aspectTexW;
+            float scaleH = (float)h / aspectTexH;
+            float sc = (img->resizeMode == RN_RESIZE_COVER) ? (scaleW > scaleH ? scaleW : scaleH) : (scaleW < scaleH ? scaleW : scaleH);
+            drawW = (int)(aspectTexW * sc);
+            drawH = (int)(aspectTexH * sc);
+            drawX = x + (w - drawW) / 2;
+            drawY = y + (h - drawH) / 2;
+        }
+        scaling = SCALING_NONE;
+    }
+
+    int r = rnResolveRadius(drawW, drawH, img->borderRadius, img->borderRadiusPct);
+    if (r > 1)
+        rmDrawRoundedPixmap(tex, drawX, drawY, drawW, drawH, r, scaling, img->tint);
+    else
+        rmDrawPixmap(tex, drawX, drawY, ALIGN_NONE, drawW, drawH, scaling, img->tint);
+}
+
+void opluiInit(void)
+{
+    if (opluiContext)
+        return;
+
+    Clay_SetMaxElementCount(OPLUI_MAX_ELEMENTS);
+    Clay_SetMaxMeasureTextCacheWordCount(OPLUI_MAX_TEXT_WORDS);
+
+    uint32_t minMem = Clay_MinMemorySize();
+    opluiArenaMem = memalign(16, minMem);
+    if (!opluiArenaMem)
+        return;
+
+    int screenW = 640;
+    int screenH = 480;
+    rmGetScreenExtents(&screenW, &screenH);
+
+    Clay_Arena arena = Clay_CreateArenaWithCapacityAndMemory(minMem, opluiArenaMem);
+    Clay_Dimensions dims = {(float)screenW, (float)screenH};
+    Clay_ErrorHandler errHandler = {rnHandleError, NULL};
+
+    opluiContext = Clay_Initialize(arena, dims, errHandler);
+    Clay_SetMeasureTextFunction(rnMeasureText, NULL);
+}
+
+void opluiEnd(void)
+{
+    if (opluiArenaMem) {
+        free(opluiArenaMem);
+        opluiArenaMem = NULL;
+    }
+    opluiContext = NULL;
+}
+
+int opluiIsReady(void)
+{
+    return (opluiContext != NULL) ? 1 : 0;
+}
+
+int opluiGetNavMode(void)
+{
+    if (!gTheme || !gTheme->opluiTheme)
+        return OPLUI_NAV_VERTICAL;
+    RNThemeData *td = (RNThemeData *)gTheme->opluiTheme;
+    return (int)td->header.navMode;
+}
+
+int opluiGetGridColumns(void)
+{
+    if (!gTheme || !gTheme->opluiTheme)
+        return 4;
+    RNThemeData *td = (RNThemeData *)gTheme->opluiTheme;
+    return (td->header.gridColumns > 0) ? (int)td->header.gridColumns : 4;
+}
+
+int opluiIsTabsFocused(void)
+{
+    return opluiTabsFocused;
+}
+
+void opluiSetTabsFocused(int focused)
+{
+    opluiTabsFocused = focused ? 1 : 0;
+}
+
+void opluiFreeTheme(void *opluiTheme)
+{
+    RNThemeData *td = (RNThemeData *)opluiTheme;
+    if (!td)
+        return;
+
+    for (int i = 0; i < RN_IMG_COUNT; i++) {
+        if (td->artCaches[i]) {
+            cacheDestroyCache(td->artCaches[i]);
+            td->artCaches[i] = NULL;
+        }
+    }
+
+    if (td->images) {
+        for (uint16_t i = 0; i < td->header.imageCount; i++) {
+            if (td->images[i].Mem) {
+                rmUnloadTexture(&td->images[i]);
+                texFree(&td->images[i]);
+            }
+        }
+        free(td->images);
+    }
+
+    if (td->styles)
+        free(td->styles);
+    if (td->nodes)
+        free(td->nodes);
+    if (td->strings)
+        free(td->strings);
+
+    free(td);
+}
+
+static const char *rnArtSuffix(uint8_t imgSource)
+{
+    switch (imgSource) {
+        case RN_IMG_ART_BG:
+            return "BG";
+        case RN_IMG_ART_DISC:
+            return "ICO";
+        case RN_IMG_ART_LOGO:
+            return "LGO";
+        case RN_IMG_ART_SCR:
+            return "SCR";
+        case RN_IMG_ART_SCR2:
+            return "SCR2";
+        case RN_IMG_ART_COVER:
+        default:
+            return "COV";
+    }
+}
+
+int opluiLoadTheme(const char *themePath, theme_t *theme)
+{
+    if (!themePath || !theme)
+        return 0;
+
+    char filePath[256];
+    snprintf(filePath, sizeof(filePath), "%stheme.oplui", themePath);
+
+    FILE *fp = fopen(filePath, "rb");
+    if (!fp)
+        return 0;
+
+    RNThemeData *td = (RNThemeData *)calloc(1, sizeof(RNThemeData));
+    if (!td) {
+        fclose(fp);
+        return 0;
+    }
+
+    if (fread(&td->header, sizeof(RNThemeHeader), 1, fp) != 1 ||
+        td->header.magic != OPLUI_MAGIC ||
+        td->header.version != OPLUI_VERSION ||
+        td->header.nodeCount == 0 ||
+        td->header.nodeCount > 1024 ||
+        td->header.styleCount > 1024 ||
+        td->header.imageCount > 128 ||
+        td->header.stringTableSize > (256u * 1024u)) {
+        fclose(fp);
+        free(td);
+        return 0;
+    }
+
+    if (td->header.styleCount > 0) {
+        td->styles = (RNStyle *)calloc(td->header.styleCount, sizeof(RNStyle));
+        if (!td->styles || fread(td->styles, sizeof(RNStyle), td->header.styleCount, fp) != td->header.styleCount) {
+            fclose(fp);
+            opluiFreeTheme(td);
+            return 0;
+        }
+    }
+
+    td->nodes = (RNNode *)calloc(td->header.nodeCount, sizeof(RNNode));
+    if (!td->nodes || fread(td->nodes, sizeof(RNNode), td->header.nodeCount, fp) != td->header.nodeCount) {
+        fclose(fp);
+        opluiFreeTheme(td);
+        return 0;
+    }
+
+    RNImageEntry *imgEntries = NULL;
+    if (td->header.imageCount > 0) {
+        imgEntries = (RNImageEntry *)calloc(td->header.imageCount, sizeof(RNImageEntry));
+        td->images = (GSTEXTURE *)calloc(td->header.imageCount, sizeof(GSTEXTURE));
+        if (!imgEntries || !td->images ||
+            fread(imgEntries, sizeof(RNImageEntry), td->header.imageCount, fp) != td->header.imageCount) {
+            if (imgEntries)
+                free(imgEntries);
+            fclose(fp);
+            opluiFreeTheme(td);
+            return 0;
+        }
+    }
+
+    if (td->header.stringTableSize > 0) {
+        td->strings = (char *)malloc(td->header.stringTableSize + 1);
+        if (!td->strings || fread(td->strings, 1, td->header.stringTableSize, fp) != td->header.stringTableSize) {
+            if (imgEntries)
+                free(imgEntries);
+            fclose(fp);
+            opluiFreeTheme(td);
+            return 0;
+        }
+        td->strings[td->header.stringTableSize] = '\0';
+    }
+
+    fclose(fp);
+
+    // Load theme images
+    for (uint16_t i = 0; i < td->header.imageCount; i++) {
+        const char *relName = rnGetString(td, imgEntries[i].pathOffset);
+        if (relName[0] != '\0') {
+            char imgPath[256];
+            snprintf(imgPath, sizeof(imgPath), "%s%s", themePath, relName);
+            if (texDiscoverLoad(&td->images[i], imgPath, -1) < 0) {
+                int internalId = texLookupInternalTexId(relName);
+                if (internalId >= 0)
+                    texLoadInternal(&td->images[i], internalId);
+            }
+        }
+    }
+
+    // Optional safe dialog background image
+    if (td->header.dialogBgImageIdx >= 0 && td->header.dialogBgImageIdx < (int16_t)td->header.imageCount) {
+        const char *bgRel = rnGetString(td, imgEntries[td->header.dialogBgImageIdx].pathOffset);
+        if (bgRel[0] != '\0') {
+            char bgPath[256];
+            snprintf(bgPath, sizeof(bgPath), "%s%s", themePath, bgRel);
+            if (texDiscoverLoad(&theme->dialogStyle.bgTexture, bgPath, -1) >= 0)
+                theme->dialogStyle.hasCustomBg = 1;
+        }
+    }
+
+    if (imgEntries)
+        free(imgEntries);
+
+    // Allocate artwork caches only for art sources used by this theme
+    uint8_t usedArt[RN_IMG_COUNT];
+    memset(usedArt, 0, sizeof(usedArt));
+    for (uint16_t i = 0; i < td->header.nodeCount; i++) {
+        uint8_t s = td->nodes[i].imageSource;
+        if (td->nodes[i].type == RN_IMAGE && s >= RN_IMG_ART_COVER && s <= RN_IMG_ART_SCR2)
+            usedArt[s] = 1;
+    }
+    for (uint8_t s = RN_IMG_ART_COVER; s <= RN_IMG_ART_SCR2; s++) {
+        if (usedArt[s]) {
+            int cacheSize = (s == RN_IMG_ART_COVER) ? 10 : 3;
+            td->artCaches[s] = cacheInitCache(theme->gameCacheCount, NULL, 0, rnArtSuffix(s), cacheSize);
+            if (td->artCaches[s])
+                theme->gameCacheCount++;
+        }
+    }
+
+    // Apply safe dialog styling (colors, font, background only; positions & texts remain fixed)
+    if (td->header.dialogFlags & 0x01)
+        theme->textColor = rnColorToGS(td->header.dialogTextColor);
+    if (td->header.dialogFlags & 0x02)
+        theme->uiTextColor = rnColorToGS(td->header.dialogUiTextColor);
+    if (td->header.dialogFlags & 0x04)
+        theme->selTextColor = rnColorToGS(td->header.dialogSelTextColor);
+    if (td->header.dialogFlags & 0x08)
+        theme->dialogStyle.borderColor = rnColorToGS(td->header.dialogBorderColor);
+    if (td->header.dialogFlags & 0x10) {
+        theme->dialogStyle.hasBgOverlay = 1;
+        theme->dialogStyle.bgOverlayColor = rnColorToGS(td->header.dialogBgOverlay);
+    }
+    if (td->header.dialogFontSlot < THM_MAX_FONTS)
+        theme->dialogStyle.fontSlot = td->header.dialogFontSlot;
+
+    theme->opluiTheme = td;
+    return 1;
+}
+
+static int16_t rnGetScreenRoot(RNThemeData *td, int screenType)
+{
+    if (!td)
+        return -1;
+    switch (screenType) {
+        case OPLUI_SCREEN_MAIN:
+            return td->header.mainRoot;
+        case OPLUI_SCREEN_INFO:
+            return td->header.infoRoot;
+        case OPLUI_SCREEN_APPS_MAIN:
+            return td->header.appsMainRoot >= 0 ? td->header.appsMainRoot : td->header.mainRoot;
+        case OPLUI_SCREEN_APPS_INFO:
+            return td->header.appsInfoRoot >= 0 ? td->header.appsInfoRoot : td->header.infoRoot;
+        default:
+            return -1;
+    }
+}
+
+int opluiHasScreen(int screenType)
+{
+    if (!opluiContext || !gTheme || !gTheme->opluiTheme)
+        return 0;
+    RNThemeData *td = (RNThemeData *)gTheme->opluiTheme;
+    int16_t root = rnGetScreenRoot(td, screenType);
+    return (root >= 0 && root < (int16_t)td->header.nodeCount) ? 1 : 0;
+}
+
+static mutable_image_t *rnFindDefaultArtInList(theme_element_t *elem, const char *suffix)
+{
+    while (elem) {
+        // ELEM_TYPE_GAME_IMAGE (3) or ELEM_TYPE_BACKGROUND (5)
+        if ((elem->type == 3 || elem->type == 5) && elem->extended) {
+            mutable_image_t *img = (mutable_image_t *)elem->extended;
+            if (img->cache && img->cache->suffix && strcmp(img->cache->suffix, suffix) == 0)
+                return img;
+        }
+        elem = elem->next;
+    }
+    return NULL;
+}
+
+static mutable_image_t *rnFindDefaultArtElement(menu_list_t *menu, const char *suffix)
+{
+    if (!gTheme || !menu || !menu->item || !suffix)
+        return NULL;
+    item_list_t *list = (item_list_t *)menu->item->userdata;
+    int isApp = (list && list->mode == APP_MODE);
+    mutable_image_t *found = rnFindDefaultArtInList(isApp ? gTheme->appsMainElems.first : gTheme->mainElems.first, suffix);
+    if (found)
+        return found;
+    return rnFindDefaultArtInList(isApp ? gTheme->appsInfoElems.first : gTheme->infoElems.first, suffix);
+}
+
+static GSTEXTURE *rnResolveImageTexture(RNRenderCtx *ctx, uint8_t imgSource, int16_t imageIdx)
+{
+    if (!ctx || !ctx->menu || !ctx->menu->item)
+        return NULL;
+
+    if (imgSource == RN_IMG_THEME) {
+        if (ctx->theme && imageIdx >= 0 && imageIdx < (int16_t)ctx->theme->header.imageCount)
+            return &ctx->theme->images[imageIdx];
+        return NULL;
+    }
+
+    if (imgSource == RN_IMG_DEVICE_ICON) {
+        int id = ctx->menu->item->icon_id;
+        return (id >= 0) ? thmGetTexture((unsigned int)id) : NULL;
+    }
+
+    if (imgSource == RN_IMG_LOADING_ICON) {
+        if (!ioHasPendingRequests() || !gTheme || gTheme->loadingIconCount <= 0)
+            return NULL;
+        int frame = (guiFrameId >> 2) % gTheme->loadingIconCount;
+        return thmGetTexture((unsigned int)(LOAD0_ICON + frame));
+    }
+
+    // Game artwork (COV, BG, ICO, LGO, SCR, SCR2)
+    submenu_list_t *target = ctx->item ? ctx->item : ctx->menu->item->current;
+    item_list_t *list = (item_list_t *)ctx->menu->item->userdata;
+
+    if (target && gEnableArt && ctx->theme && imgSource < RN_IMG_COUNT && ctx->theme->artCaches[imgSource] && list && list->itemGetStartup) {
+        image_cache_t *c = ctx->theme->artCaches[imgSource];
+        if (target->item.cache_id && target->item.cache_uid) {
+            char *startup = list->itemGetStartup(list, target->item.id);
+            GSTEXTURE *tex = cacheGetTexture(c, list, &target->item.cache_id[c->userId], &target->item.cache_uid[c->userId], startup);
+            if (tex && tex->Mem)
+                return tex;
+        }
+    }
+
+    // Fallback to OPL's default theme element cache (matched by suffix: COV, ICO, BG, SCR)
+    const char *suffix = rnArtSuffix(imgSource);
+    int fallbackId = -1;
+    if (imgSource == RN_IMG_ART_COVER)
+        fallbackId = COVER_DEFAULT;
+    else if (imgSource == RN_IMG_ART_DISC)
+        fallbackId = DISC_DEFAULT;
+    else if (imgSource == RN_IMG_ART_BG)
+        fallbackId = MAIN_BG;
+    else if (imgSource == RN_IMG_ART_SCR || imgSource == RN_IMG_ART_SCR2)
+        fallbackId = SCREEN_DEFAULT;
+
+    if (target && gEnableArt && gTheme && list && list->itemGetStartup) {
+        mutable_image_t *img = rnFindDefaultArtElement(ctx->menu, suffix);
+        if (img) {
+            if (img->cache && target->item.cache_id && target->item.cache_uid) {
+                char *startup = list->itemGetStartup(list, target->item.id);
+                GSTEXTURE *tex = cacheGetTexture(img->cache, list, &target->item.cache_id[img->cache->userId], &target->item.cache_uid[img->cache->userId], startup);
+                if (tex && tex->Mem)
+                    return tex;
+            }
+            if (img->defaultTexture && img->defaultTexture->source.Mem)
+                return &img->defaultTexture->source;
+        }
+    }
+
+    if (ctx->theme && imageIdx >= 0 && imageIdx < (int16_t)ctx->theme->header.imageCount && ctx->theme->images[imageIdx].Mem)
+        return &ctx->theme->images[imageIdx];
+
+    return (fallbackId >= 0) ? thmGetTexture((unsigned int)fallbackId) : NULL;
+}
+
+static Clay_String rnResolveText(RNRenderCtx *ctx, uint8_t textSource, uint32_t textOffset)
+{
+    char tmp[64];
+    menu_item_t *menuItem = ctx->menu->item;
+    item_list_t *support = (item_list_t *)menuItem->userdata;
+    submenu_list_t *curItem = ctx->item ? ctx->item : menuItem->current;
+    submenu_list_t *selItem = menuItem->current;
+
+    switch (textSource) {
+        case RN_TEXT_STATIC:
+            return rnPoolString(rnGetString(ctx->theme, textOffset));
+        case RN_TEXT_GAME_TITLE:
+            return rnPoolString(curItem ? submenuItemGetText(&curItem->item) : _l(_STR_NO_ITEMS));
+        case RN_TEXT_GAME_ID:
+            if (curItem && support && support->itemGetStartup)
+                return rnPoolString(support->itemGetStartup(support, curItem->item.id));
+            return rnPoolString("");
+        case RN_TEXT_SELECTED_TITLE:
+            return rnPoolString(selItem ? submenuItemGetText(&selItem->item) : _l(_STR_NO_ITEMS));
+        case RN_TEXT_SELECTED_ID:
+            if (selItem && support && support->itemGetStartup)
+                return rnPoolString(support->itemGetStartup(support, selItem->item.id));
+            return rnPoolString("");
+        case RN_TEXT_DEVICE_NAME:
+            return rnPoolString(menuItemGetText(menuItem));
+        case RN_TEXT_DEVICE_COUNT: {
+            int count = (support && support->itemGetCount) ? support->itemGetCount(support) : 0;
+            snprintf(tmp, sizeof(tmp), "%d", count);
+            return rnPoolString(tmp);
+        }
+        case RN_TEXT_CLOCK:
+            rnUpdateClock();
+            return rnPoolString(opluiClockBuf);
+        case RN_TEXT_GAME_ATTR: {
+            const char *key = rnGetString(ctx->theme, textOffset);
+            const char *val = NULL;
+            if (ctx->itemConfig && key[0] != '\0' && configGetStr(ctx->itemConfig, key, &val) && val)
+                return rnPoolString(val);
+            return rnPoolString("");
+        }
+        default:
+            return rnPoolString("");
+    }
+}
+
+static Clay_SizingAxis rnSizingFromStyle(uint8_t unit, float val, float flex, float scale)
+{
+    if (flex > 0.0f && unit == RN_UNIT_AUTO)
+        return CLAY_SIZING_GROW(0);
+    if (unit == RN_UNIT_PX)
+        return CLAY_SIZING_FIXED(val * scale);
+    if (unit == RN_UNIT_PERCENT)
+        return CLAY_SIZING_PERCENT(val / 100.0f);
+    return CLAY_SIZING_FIT(0);
+}
+
+static void rnApplyStyleToDecl(Clay_ElementDeclaration *decl, const RNStyle *s, float animT, int isSelected)
+{
+    memset(decl, 0, sizeof(*decl));
+    if (!s)
+        return;
+
+    float sc = 1.0f;
+    if (isSelected && s->scale > 0.0f && s->scale != 1.0f)
+        sc = 1.0f + (s->scale - 1.0f) * animT;
+    else if (!isSelected && s->scale > 0.0f && s->scale != 1.0f)
+        sc = s->scale;
+
+    decl->layout.sizing.width = rnSizingFromStyle(s->widthUnit, s->width, s->flex, sc);
+    decl->layout.sizing.height = rnSizingFromStyle(s->heightUnit, s->height, s->flex, sc);
+    decl->layout.padding.left = s->paddingLeft;
+    decl->layout.padding.right = s->paddingRight;
+    decl->layout.padding.top = s->paddingTop;
+    decl->layout.padding.bottom = s->paddingBottom;
+    decl->layout.childGap = s->gap;
+    decl->layout.layoutDirection = (s->flexDirection == RN_FLEX_ROW) ? CLAY_LEFT_TO_RIGHT : CLAY_TOP_TO_BOTTOM;
+
+    // Map justifyContent & alignItems to Clay childAlignment
+    if (s->flexDirection == RN_FLEX_ROW) {
+        decl->layout.childAlignment.x = (s->justifyContent == RN_ALIGN_CENTER) ? CLAY_ALIGN_X_CENTER : (s->justifyContent == RN_ALIGN_END ? CLAY_ALIGN_X_RIGHT : CLAY_ALIGN_X_LEFT);
+        decl->layout.childAlignment.y = (s->alignItems == RN_ALIGN_CENTER) ? CLAY_ALIGN_Y_CENTER : (s->alignItems == RN_ALIGN_END ? CLAY_ALIGN_Y_BOTTOM : CLAY_ALIGN_Y_TOP);
+    } else {
+        decl->layout.childAlignment.y = (s->justifyContent == RN_ALIGN_CENTER) ? CLAY_ALIGN_Y_CENTER : (s->justifyContent == RN_ALIGN_END ? CLAY_ALIGN_Y_BOTTOM : CLAY_ALIGN_Y_TOP);
+        decl->layout.childAlignment.x = (s->alignItems == RN_ALIGN_CENTER) ? CLAY_ALIGN_X_CENTER : (s->alignItems == RN_ALIGN_END ? CLAY_ALIGN_X_RIGHT : CLAY_ALIGN_X_LEFT);
+    }
+
+    if (s->position == RN_POS_ABSOLUTE) {
+        decl->floating.attachTo = CLAY_ATTACH_TO_PARENT;
+        decl->floating.offset.x = s->left;
+        decl->floating.offset.y = s->top;
+        decl->floating.zIndex = s->zIndex;
+    }
+
+    if (s->overflow == RN_OVERFLOW_HIDDEN) {
+        decl->clip.horizontal = true;
+        decl->clip.vertical = true;
+    }
+
+    decl->backgroundColor = rnColorToClay(s->backgroundColor, s->opacity);
+    decl->cornerRadius = CLAY_CORNER_RADIUS((float)(s->borderRadiusPct ? (1000 + s->borderRadius) : s->borderRadius));
+
+    if (s->borderColor.a > 0 && (s->borderLeftWidth || s->borderRightWidth || s->borderTopWidth || s->borderBottomWidth)) {
+        decl->border.color = rnColorToClay(s->borderColor, s->opacity);
+        decl->border.width.left = s->borderLeftWidth;
+        decl->border.width.right = s->borderRightWidth;
+        decl->border.width.top = s->borderTopWidth;
+        decl->border.width.bottom = s->borderBottomWidth;
+    }
+}
+
+static const RNStyle *rnGetNodeStyle(RNThemeData *td, const RNNode *n, int isSelected)
+{
+    if (!td || !td->styles)
+        return NULL;
+    if (isSelected && n->focusStyleIdx >= 0 && n->focusStyleIdx < (int16_t)td->header.styleCount)
+        return &td->styles[n->focusStyleIdx];
+    if (n->styleIdx >= 0 && n->styleIdx < (int16_t)td->header.styleCount)
+        return &td->styles[n->styleIdx];
+    return NULL;
+}
+
+static void rnEmitNode(RNRenderCtx *ctx, int16_t nodeIdx);
+
+static void rnEmitChildren(RNRenderCtx *ctx, int16_t firstChild)
+{
+    int16_t child = firstChild;
+    int guard = 0;
+    while (child >= 0 && child < (int16_t)ctx->theme->header.nodeCount && guard < 256) {
+        rnEmitNode(ctx, child);
+        child = ctx->theme->nodes[child].nextSibling;
+        guard++;
+    }
+}
+
+static void rnEmitNode(RNRenderCtx *ctx, int16_t nodeIdx)
+{
+    if (nodeIdx < 0 || nodeIdx >= (int16_t)ctx->theme->header.nodeCount || ctx->depth >= OPLUI_MAX_DEPTH)
+        return;
+
+    const RNNode *n = &ctx->theme->nodes[nodeIdx];
+    const RNStyle *st = rnGetNodeStyle(ctx->theme, n, ctx->isSelected);
+    uint32_t instId = ctx->instanceCounter++;
+
+    if (n->type == RN_TEXT) {
+        Clay_String txt = rnResolveText(ctx, n->textSource, n->textOffset);
+        RNColor col = st ? st->color : (RNColor){255, 255, 255, 255};
+        uint8_t op = st ? st->opacity : 0;
+        uint8_t fnt = st ? st->fontFamily : 0;
+        uint16_t lh = (st && st->lineHeight > 0) ? st->lineHeight : OPLUI_DEFAULT_LINE_HEIGHT;
+        int wrap = (st && st->numberOfLines == 0);
+
+        CLAY_TEXT(txt, CLAY_TEXT_CONFIG({
+            .textColor = rnColorToClay(col, op),
+            .fontId = fnt,
+            .lineHeight = lh,
+            .wrapMode = wrap ? CLAY_TEXT_WRAP_WORDS : CLAY_TEXT_WRAP_NONE,
+        }));
+        return;
+    }
+
+    Clay_ElementDeclaration decl;
+    rnApplyStyleToDecl(&decl, st, ctx->focusAnimT, ctx->isSelected);
+
+    if (n->type == RN_IMAGE) {
+        GSTEXTURE *tex = rnResolveImageTexture(ctx, n->imageSource, n->imageIdx);
+        RNImageDrawCmd *cmd = rnAllocImgCmd();
+        if (cmd && tex && tex->Mem) {
+            cmd->tex = tex;
+            cmd->resizeMode = st ? st->resizeMode : RN_RESIZE_CONTAIN;
+            cmd->borderRadius = st ? st->borderRadius : 0;
+            cmd->borderRadiusPct = st ? st->borderRadiusPct : 0;
+            if (st && st->tintColor.a > 0) {
+                cmd->tint = rnColorToGS(st->tintColor);
+            } else {
+                unsigned int a = (st && st->opacity > 0) ? (((unsigned int)st->opacity * 0x80u) / 255u) : 0x80u;
+                cmd->tint = GS_SETREG_RGBA(0x80, 0x80, 0x80, a);
+            }
+            decl.custom.customData = cmd;
+        }
+        CLAY(CLAY_IDI("RNImg", instId), decl) {}
+        return;
+    }
+
+    ctx->depth++;
+
+    if (n->type == RN_FLATLIST) {
+        int cols = (n->numColumns > 1) ? n->numColumns : 1;
+        int win = (n->windowSize > 0) ? n->windowSize : (n->horizontal ? 7 : 15);
+        if (gTheme && gTheme->itemsList && gTheme->itemsList->extended)
+            ((items_list_t *)gTheme->itemsList->extended)->displayedItems = win;
+
+        submenu_list_t *it = n->horizontal
+                                 ? (ctx->menu->item->current ? ctx->menu->item->current : ctx->menu->item->submenu)
+                                 : (ctx->menu->item->pagestart ? ctx->menu->item->pagestart : ctx->menu->item->submenu);
+
+        submenu_list_t *savedItem = ctx->item;
+        int savedSel = ctx->isSelected;
+
+        if (cols > 1 && !n->horizontal) {
+            decl.layout.layoutDirection = CLAY_TOP_TO_BOTTOM;
+            CLAY(CLAY_IDI("RNFlatGrid", instId), decl) {
+                int count = 0;
+                int rowIdx = 0;
+                while (it && count < win) {
+                    CLAY(CLAY_IDI("RNGridRow", instId * 32u + (uint32_t)rowIdx), {
+                        .layout = {
+                            .sizing = {CLAY_SIZING_GROW(0), CLAY_SIZING_FIT(0)},
+                            .childGap = st ? st->gap : 8,
+                            .layoutDirection = CLAY_LEFT_TO_RIGHT,
+                        },
+                    }) {
+                        for (int c = 0; c < cols && it && count < win; c++) {
+                            ctx->item = it;
+                            ctx->isSelected = (it == ctx->menu->item->current) && !opluiTabsFocused;
+                            rnEmitChildren(ctx, n->firstChild);
+                            it = it->next;
+                            count++;
+                        }
+                    }
+                    rowIdx++;
+                }
+            }
+        } else {
+            decl.layout.layoutDirection = n->horizontal ? CLAY_LEFT_TO_RIGHT : CLAY_TOP_TO_BOTTOM;
+            CLAY(CLAY_IDI("RNFlatList", instId), decl) {
+                int count = 0;
+                while (it && count < win) {
+                    ctx->item = it;
+                    ctx->isSelected = (it == ctx->menu->item->current) && !opluiTabsFocused;
+                    rnEmitChildren(ctx, n->firstChild);
+                    it = it->next;
+                    count++;
+                }
+            }
+        }
+
+        // FlatList look-ahead preload (next 2 items)
+        for (int pre = 0; pre < 2 && it; pre++, it = it->next) {
+            ctx->item = it;
+            rnResolveImageTexture(ctx, RN_IMG_ART_COVER, -1);
+        }
+
+        ctx->item = savedItem;
+        ctx->isSelected = savedSel;
+    } else {
+        // RN_VIEW
+        CLAY(CLAY_IDI("RNView", instId), decl) {
+            rnEmitChildren(ctx, n->firstChild);
+        }
+    }
+
+    ctx->depth--;
+}
+
+static void rnExecuteRenderCommands(Clay_RenderCommandArray commands)
+{
+    char textBuf[OPLUI_TEXT_BUF_SIZE];
+
+    for (int32_t i = 0; i < commands.length; i++) {
+        Clay_RenderCommand *cmd = Clay_RenderCommandArray_Get(&commands, i);
+        Clay_BoundingBox box = cmd->boundingBox;
+        int x = (int)box.x;
+        int y = (int)box.y;
+        int w = (int)box.width;
+        int h = (int)box.height;
+
+        switch (cmd->commandType) {
+            case CLAY_RENDER_COMMAND_TYPE_RECTANGLE: {
+                if (cmd->renderData.rectangle.backgroundColor.a > 0.0f) {
+                    u64 col = rnClayColorToGS(cmd->renderData.rectangle.backgroundColor);
+                    int rawR = (int)cmd->renderData.rectangle.cornerRadius.topLeft;
+                    int r = (rawR >= 1000) ? rnResolveRadius(w, h, (uint8_t)(rawR - 1000), 1) : rnResolveRadius(w, h, (uint8_t)rawR, 0);
+                    if (r > 1)
+                        rmDrawRoundedRect(x, y, w, h, r, col);
+                    else
+                        rmDrawRect(x, y, w, h, col);
+                }
+                break;
+            }
+            case CLAY_RENDER_COMMAND_TYPE_BORDER: {
+                Clay_BorderRenderData *b = &cmd->renderData.border;
+                if (b->color.a > 0.0f) {
+                    u64 col = rnClayColorToGS(b->color);
+                    rmDrawBorderRect(x, y, w, h, b->width.left, b->width.right, b->width.top, b->width.bottom, col);
+                }
+                break;
+            }
+            case CLAY_RENDER_COMMAND_TYPE_TEXT: {
+                Clay_TextRenderData *t = &cmd->renderData.text;
+                int len = t->stringContents.length;
+                if (len <= 0)
+                    break;
+                if (len >= (int)sizeof(textBuf))
+                    len = (int)sizeof(textBuf) - 1;
+                memcpy(textBuf, t->stringContents.chars, len);
+                textBuf[len] = '\0';
+
+                int fontId = (t->fontId < THM_MAX_FONTS && gTheme) ? gTheme->fonts[t->fontId] : FNT_DEFAULT;
+                u64 col = rnClayColorToGS(t->textColor);
+                // Pass height=0 so fntRenderString never clips glyph descenders vertically
+                fntRenderString(fontId, x, y, ALIGN_NONE, (size_t)w, 0, textBuf, col);
+                break;
+            }
+            case CLAY_RENDER_COMMAND_TYPE_CUSTOM: {
+                RNImageDrawCmd *img = (RNImageDrawCmd *)cmd->renderData.custom.customData;
+                rnDrawImageInBox(img, x, y, w, h);
+                break;
+            }
+            case CLAY_RENDER_COMMAND_TYPE_SCISSOR_START: {
+                rmSetScissor(x, y, w, h);
+                break;
+            }
+            case CLAY_RENDER_COMMAND_TYPE_SCISSOR_END: {
+                rmResetScissor();
+                break;
+            }
+            default:
+                break;
+        }
+    }
+
+    rmResetScissor();
+}
+
+void opluiRenderScreen(int screenType, menu_list_t *selectedMenu, config_set_t *itemConfig)
+{
+    if (!opluiContext || !gTheme || !gTheme->opluiTheme || !selectedMenu || !selectedMenu->item)
+        return;
+
+    RNThemeData *td = (RNThemeData *)gTheme->opluiTheme;
+    int16_t rootIdx = rnGetScreenRoot(td, screenType);
+    if (rootIdx < 0 || rootIdx >= (int16_t)td->header.nodeCount)
+        return;
+
+    int screenW = 640;
+    int screenH = 480;
+    rmGetScreenExtents(&screenW, &screenH);
+
+    int curId = selectedMenu->item->current ? selectedMenu->item->current->item.id : -1;
+    if (curId != opluiLastSelectedId) {
+        opluiLastSelectedId = curId;
+        opluiFocusAnim = 0.0f;
+    }
+
+    float animDurSec = (td->header.animDurationMs > 0) ? ((float)td->header.animDurationMs / 1000.0f) : 0.20f;
+    float dt = 1.0f / 60.0f;
+    if (opluiFocusAnim < 1.0f) {
+        opluiFocusAnim += dt / animDurSec;
+        if (opluiFocusAnim > 1.0f)
+            opluiFocusAnim = 1.0f;
+    }
+
+    guiDrawBGPlasma();
+
+    opluiStrPoolNext = 0;
+    opluiImgCmdNext = 0;
+
+    Clay_SetCurrentContext(opluiContext);
+    Clay_SetLayoutDimensions((Clay_Dimensions){(float)screenW, (float)screenH});
+    Clay_BeginLayout();
+
+    RNRenderCtx ctx;
+    memset(&ctx, 0, sizeof(ctx));
+    ctx.theme = td;
+    ctx.menu = selectedMenu;
+    ctx.item = selectedMenu->item->current;
+    ctx.itemConfig = itemConfig;
+    ctx.isSelected = 0;
+    ctx.depth = 0;
+    ctx.instanceCounter = 1;
+    ctx.focusAnimT = rnEaseOut(opluiFocusAnim);
+
+    rnEmitNode(&ctx, rootIdx);
+
+    Clay_RenderCommandArray commands = Clay_EndLayout(dt);
+    rnExecuteRenderCommands(commands);
+}
+
+// Helper to emit a React Native <Image> in the built-in default StyleSheet screen
+static void rnDefaultImage(uint32_t id, GSTEXTURE *tex, image_texture_t *overlay, float w, float h, uint8_t resizeMode)
+{
+    if (!tex || !tex->Mem)
+        return;
+    RNImageDrawCmd *cmd = rnAllocImgCmd();
+    if (!cmd)
+        return;
+    cmd->tex = tex;
+    cmd->overlay = overlay;
+    cmd->tint = gDefaultCol;
+    cmd->resizeMode = resizeMode;
+    cmd->borderRadius = 0;
+    cmd->borderRadiusPct = 0;
+
+    CLAY(CLAY_IDI("DefRNImg", id), {
+        .layout = {.sizing = {CLAY_SIZING_FIXED(w), CLAY_SIZING_FIXED(h)}},
+        .custom = {.customData = cmd},
+    }) {}
+}
+
+// Default OPL main screen built 100% on View, Text, Image, FlatList + StyleSheet,
+// faithful to the classic OPL layout (conf_theme_OPL.cfg):
+// - Left: 16-item FlatList (19px each, zero cut, synced with displayedItems)
+// - Right: Cover + Disc + Game ID (not repeated game title)
+// - Bottom-center above hints: Device tab icon (native aspect ratio, never squished!)
+// - Bottom: Centered action hints bar
+void opluiRenderDefaultMain(menu_list_t *selectedMenu, config_set_t *itemConfig)
+{
+    (void)itemConfig;
+    if (!opluiContext || !selectedMenu || !selectedMenu->item || !gTheme)
+        return;
+
+    int screenW = 640;
+    int screenH = 480;
+    rmGetScreenExtents(&screenW, &screenH);
+
+    // Classic OPL background (respects gEnableArt for dynamic game BG)
+    GSTEXTURE *bgTex = NULL;
+    if (gEnableArt) {
+        RNRenderCtx bgCtx;
+        memset(&bgCtx, 0, sizeof(bgCtx));
+        bgCtx.menu = selectedMenu;
+        bgCtx.item = selectedMenu->item->current;
+        bgTex = rnResolveImageTexture(&bgCtx, RN_IMG_ART_BG, -1);
+    }
+    if (!bgTex || !bgTex->Mem)
+        bgTex = thmGetTexture(MAIN_BG);
+    if (bgTex && bgTex->Mem)
+        rmDrawPixmap(bgTex, 0, 0, ALIGN_NONE, screenW, screenH, SCALING_NONE, gDefaultCol);
+    else
+        guiDrawBGPlasma();
+
+    opluiStrPoolNext = 0;
+    opluiImgCmdNext = 0;
+
+    menu_item_t *menuItem = selectedMenu->item;
+    item_list_t *support = (item_list_t *)menuItem->userdata;
+    submenu_list_t *cur = menuItem->current;
+    GSTEXTURE *devIcon = (menuItem->icon_id >= 0) ? thmGetTexture((unsigned int)menuItem->icon_id) : NULL;
+
+    GSTEXTURE *coverTex = NULL;
+    GSTEXTURE *discTex = NULL;
+    image_texture_t *coverOverlay = NULL;
+    if (gEnableArt) {
+        RNRenderCtx artCtx;
+        memset(&artCtx, 0, sizeof(artCtx));
+        artCtx.menu = selectedMenu;
+        artCtx.item = cur;
+        coverTex = rnResolveImageTexture(&artCtx, RN_IMG_ART_COVER, -1);
+        discTex = rnResolveImageTexture(&artCtx, RN_IMG_ART_DISC, -1);
+        mutable_image_t *coverElem = rnFindDefaultArtElement(selectedMenu, "COV");
+        coverOverlay = coverElem ? coverElem->overlayTexture : NULL;
+    }
+
+    const char *gameIdText = "";
+    if (cur && support && support->itemGetStartup) {
+        const char *st = support->itemGetStartup(support, cur->item.id);
+        if (st)
+            gameIdText = st;
+    }
+
+    RNColor colText = rnGStoColor(gTheme->textColor);
+    RNColor colSel = rnGStoColor(gTheme->selTextColor);
+
+    // Exact classic OPL list capacity: 16 rows * 19px = 304px (matches conf_theme_OPL.cfg height=306)
+    const int visibleRows = 16;
+    if (gTheme->itemsList && gTheme->itemsList->extended)
+        ((items_list_t *)gTheme->itemsList->extended)->displayedItems = visibleRows;
+
+    Clay_SetCurrentContext(opluiContext);
+    Clay_SetLayoutDimensions((Clay_Dimensions){(float)screenW, (float)screenH});
+    Clay_BeginLayout();
+
+    // <View style={styles.screen}>
+    CLAY(CLAY_ID("Screen"), {
+        .layout = {
+            .sizing = {CLAY_SIZING_FIXED((float)screenW), CLAY_SIZING_FIXED((float)screenH)},
+            .padding = {36, 12, 34, 12},
+            .childGap = 6,
+            .layoutDirection = CLAY_TOP_TO_BOTTOM,
+        },
+    }) {
+        // <View style={styles.mainRow}> (height 330px: plenty of room for 16 * 19px = 304px without cutting!)
+        CLAY(CLAY_ID("MainRow"), {
+            .layout = {
+                .sizing = {CLAY_SIZING_GROW(0), CLAY_SIZING_FIXED(330)},
+                .childGap = 12,
+                .layoutDirection = CLAY_LEFT_TO_RIGHT,
+            },
+        }) {
+            // <FlatList style={styles.gameList} />
+            CLAY(CLAY_ID("GameFlatList"), {
+                .layout = {
+                    .sizing = {CLAY_SIZING_GROW(0), CLAY_SIZING_GROW(0)},
+                    .childGap = 0,
+                    .layoutDirection = CLAY_TOP_TO_BOTTOM,
+                },
+            }) {
+                submenu_list_t *it = menuItem->pagestart ? menuItem->pagestart : menuItem->submenu;
+                if (!it) {
+                    CLAY_TEXT(rnPoolString(_l(_STR_NO_ITEMS)), CLAY_TEXT_CONFIG({
+                        .textColor = rnColorToClay(colText, 0),
+                        .fontId = 0,
+                        .lineHeight = 19,
+                    }));
+                } else {
+                    int idx = 0;
+                    while (it && idx < visibleRows) {
+                        int isSel = (it == cur);
+                        CLAY(CLAY_IDI("FlatItem", idx), {
+                            .layout = {
+                                .sizing = {CLAY_SIZING_GROW(0), CLAY_SIZING_FIXED(19)},
+                                .childAlignment = {.y = CLAY_ALIGN_Y_CENTER},
+                            },
+                        }) {
+                            CLAY_TEXT(rnPoolString(submenuItemGetText(&it->item)), CLAY_TEXT_CONFIG({
+                                .textColor = rnColorToClay(isSel ? colSel : colText, 0),
+                                .fontId = 0,
+                                .lineHeight = 18,
+                                .wrapMode = CLAY_TEXT_WRAP_NONE,
+                            }));
+                        }
+                        it = it->next;
+                        idx++;
+                    }
+                }
+            }
+
+            // <View style={styles.rightPane}>
+            // When Cover Art is ON: Isometric cover + disc at bottom-left of cover + Game ID below
+            // When Cover Art is OFF: Game ID aligned flush to the right edge at the same top height
+            CLAY(CLAY_ID("RightPane"), {
+                .layout = {
+                    .sizing = {CLAY_SIZING_FIXED(gEnableArt ? 195.0f : 150.0f), CLAY_SIZING_GROW(0)},
+                    .padding = {0, 4, 14, 0},
+                    .childGap = 10,
+                    .childAlignment = {.x = gEnableArt ? CLAY_ALIGN_X_CENTER : CLAY_ALIGN_X_RIGHT, .y = CLAY_ALIGN_Y_TOP},
+                    .layoutDirection = CLAY_TOP_TO_BOTTOM,
+                },
+            }) {
+                if (gEnableArt && coverTex && coverTex->Mem) {
+                    CLAY(CLAY_ID("CoverWrap"), {
+                        .layout = {
+                            .sizing = {CLAY_SIZING_FIXED(180.0f), CLAY_SIZING_FIXED(256.0f)},
+                            .childAlignment = {.x = CLAY_ALIGN_X_CENTER, .y = CLAY_ALIGN_Y_CENTER},
+                        },
+                    }) {
+                        rnDefaultImage(1, coverTex, coverOverlay, 180.0f, 256.0f, RN_RESIZE_CONTAIN);
+
+                        // Disc image floating on bottom-left corner of the cover
+                        if (discTex && discTex->Mem) {
+                            RNImageDrawCmd *discCmd = rnAllocImgCmd();
+                            if (discCmd) {
+                                discCmd->tex = discTex;
+                                discCmd->overlay = NULL;
+                                discCmd->tint = gDefaultCol;
+                                discCmd->resizeMode = RN_RESIZE_CONTAIN;
+                                int ovW = (coverOverlay && coverOverlay->source.Width > 0) ? coverOverlay->source.Width : 256;
+                                float discOffsetX = 90.0f - (float)rmWideScale(ovW) * 0.5f;
+                                CLAY(CLAY_ID("DefDisc"), {
+                                    .layout = {.sizing = {CLAY_SIZING_FIXED(76.0f), CLAY_SIZING_FIXED(76.0f)}},
+                                    .floating = {
+                                        .attachTo = CLAY_ATTACH_TO_PARENT,
+                                        .attachPoints = {.element = CLAY_ATTACH_POINT_CENTER_CENTER, .parent = CLAY_ATTACH_POINT_LEFT_BOTTOM},
+                                        .offset = {discOffsetX, -12.0f},
+                                        .zIndex = 5,
+                                    },
+                                    .custom = {.customData = discCmd},
+                                }) {}
+                            }
+                        }
+                    }
+                }
+
+                if (gameIdText[0] != '\0') {
+                    CLAY_TEXT(rnPoolString(gameIdText), CLAY_TEXT_CONFIG({
+                        .textColor = rnColorToClay(colText, 0),
+                        .fontId = 0,
+                        .lineHeight = 18,
+                    }));
+                }
+            }
+        }
+
+        // <View style={styles.deviceIconBar}> (Classic OPL: centered right above the bottom buttons, native aspect!)
+        CLAY(CLAY_ID("DeviceIconBar"), {
+            .layout = {
+                .sizing = {CLAY_SIZING_GROW(0), CLAY_SIZING_FIXED(56)},
+                .childAlignment = {.x = CLAY_ALIGN_X_CENTER, .y = CLAY_ALIGN_Y_CENTER},
+                .layoutDirection = CLAY_LEFT_TO_RIGHT,
+            },
+        }) {
+            if (devIcon && devIcon->Mem)
+                rnDefaultImage(3, devIcon, NULL, 160.0f, 52.0f, RN_RESIZE_CENTER);
+        }
+
+        // <View style={styles.hintsBar}> (Compact centered action hints at bottom)
+        CLAY(CLAY_ID("HintsBar"), {
+            .layout = {
+                .sizing = {CLAY_SIZING_GROW(0), CLAY_SIZING_FIXED(26)},
+                .childGap = 8,
+                .childAlignment = {.x = CLAY_ALIGN_X_CENTER, .y = CLAY_ALIGN_Y_CENTER},
+                .layoutDirection = CLAY_LEFT_TO_RIGHT,
+            },
+        }) {
+            menu_hint_item_t *h = menuItem->hints;
+            int hIdx = 0;
+            while (h && hIdx < 6) {
+                GSTEXTURE *hIcon = (h->icon_id >= 0) ? thmGetTexture((unsigned int)h->icon_id) : NULL;
+                CLAY(CLAY_IDI("HintItem", hIdx), {
+                    .layout = {
+                        .sizing = {CLAY_SIZING_FIT(0), CLAY_SIZING_FIXED(20)},
+                        .childGap = 3,
+                        .childAlignment = {.y = CLAY_ALIGN_Y_CENTER},
+                        .layoutDirection = CLAY_LEFT_TO_RIGHT,
+                    },
+                }) {
+                    if (hIcon && hIcon->Mem)
+                        rnDefaultImage((uint32_t)(10 + hIdx), hIcon, NULL, 16.0f, 16.0f, RN_RESIZE_CONTAIN);
+
+                    CLAY_TEXT(rnPoolString(_l(h->text_id)), CLAY_TEXT_CONFIG({
+                        .textColor = rnColorToClay(colText, 0),
+                        .fontId = 0,
+                        .lineHeight = 18,
+                    }));
+                }
+                h = h->next;
+                hIdx++;
+            }
+        }
+    }
+
+    Clay_RenderCommandArray commands = Clay_EndLayout(1.0f / 60.0f);
+    rnExecuteRenderCommands(commands);
+}
+
+static GSTEXTURE *rnFindInfoDefaultTexture(menu_list_t *menu, const char *texName)
+{
+    if (!gTheme || !menu || !menu->item || !texName)
+        return NULL;
+    item_list_t *list = (item_list_t *)menu->item->userdata;
+    theme_element_t *elem = (list && list->mode == APP_MODE) ? gTheme->appsInfoElems.first : gTheme->infoElems.first;
+    while (elem) {
+        // AttributeImage (2), GameImage (3), StaticImage (4), Background (5)
+        if ((elem->type == 2 || elem->type == 3 || elem->type == 4 || elem->type == 5) && elem->extended) {
+            mutable_image_t *img = (mutable_image_t *)elem->extended;
+            if (img->defaultTexture && img->defaultTexture->name &&
+                strcmp(img->defaultTexture->name, texName) == 0 &&
+                img->defaultTexture->source.Mem) {
+                return &img->defaultTexture->source;
+            }
+        }
+        elem = elem->next;
+    }
+    return NULL;
+}
+
+static GSTEXTURE *rnResolveAttrImage(menu_list_t *menu, config_set_t *itemConfig, const char *attrName, const char *defaultTexName)
+{
+    if (itemConfig && attrName) {
+        const char *val = NULL;
+        if (configGetStr(itemConfig, attrName, &val) && val && val[0] != '\0') {
+            int texId = -1;
+            const char *seppos = strchr(val, '/');
+            if (!seppos) {
+                texId = texLookupInternalTexId(val);
+            } else {
+                char imgName[32];
+                snprintf(imgName, sizeof(imgName), "%s_%s", attrName, &seppos[1]);
+                texId = texLookupInternalTexId(imgName);
+            }
+            if (texId >= 0) {
+                GSTEXTURE *tex = thmGetTexture((unsigned int)texId);
+                if (tex && tex->Mem)
+                    return tex;
+            }
+        }
+    }
+    if (defaultTexName) {
+        GSTEXTURE *defTex = rnFindInfoDefaultTexture(menu, defaultTexName);
+        if (defTex && defTex->Mem)
+            return defTex;
+        int defId = texLookupInternalTexId(defaultTexName);
+        if (defId >= 0) {
+            defTex = thmGetTexture((unsigned int)defId);
+            if (defTex && defTex->Mem)
+                return defTex;
+        }
+    }
+    return NULL;
+}
+
+static Clay_String rnFormatInfoAttr(config_set_t *itemConfig, const char *label, const char *attrKey, const char *suffix)
+{
+    char buf[OPLUI_STR_POOL_LEN];
+    const char *val = NULL;
+    if (itemConfig && attrKey && configGetStr(itemConfig, attrKey, &val) && val && val[0] != '\0') {
+        if (suffix && suffix[0] != '\0')
+            snprintf(buf, sizeof(buf), "%s %s %s", label, val, suffix);
+        else
+            snprintf(buf, sizeof(buf), "%s %s", label, val);
+    } else {
+        snprintf(buf, sizeof(buf), "%s", label);
+    }
+    return rnPoolString(buf);
+}
+
+// Default OPL info screen built 100% on View, Text, Image + StyleSheet,
+// faithful to the classic OPL info layout (conf_theme_OPL.cfg):
+// - Background: Dynamic game BG + classic INFO_BG overlay
+// - Top: Metadata lines (Title, Genre, Release, Developer, Size, Description) + Device icon
+// - Middle: Attribute badges (#Media, #Format, Vmode, Aspect, Scan) + Rating stars
+// - Lower: Two game screenshots (SCR, SCR2) side by side
+// - Bottom: Centered Run / Back hints bar
+void opluiRenderDefaultInfo(menu_list_t *selectedMenu, config_set_t *itemConfig)
+{
+    if (!opluiContext || !selectedMenu || !selectedMenu->item || !gTheme)
+        return;
+
+    int screenW = 640;
+    int screenH = 480;
+    rmGetScreenExtents(&screenW, &screenH);
+
+    submenu_list_t *cur = selectedMenu->item->current;
+
+    // 1. Dynamic game BG + classic INFO_BG dark overlay (with horizontal divider)
+    GSTEXTURE *bgTex = NULL;
+    if (gEnableArt) {
+        RNRenderCtx bgCtx;
+        memset(&bgCtx, 0, sizeof(bgCtx));
+        bgCtx.menu = selectedMenu;
+        bgCtx.item = cur;
+        bgTex = rnResolveImageTexture(&bgCtx, RN_IMG_ART_BG, -1);
+    }
+    if (!bgTex || !bgTex->Mem)
+        bgTex = thmGetTexture(MAIN_BG);
+    if (bgTex && bgTex->Mem)
+        rmDrawPixmap(bgTex, 0, 0, ALIGN_NONE, screenW, screenH, SCALING_NONE, gDefaultCol);
+    else
+        guiDrawBGPlasma();
+
+    GSTEXTURE *infoBg = rnFindInfoDefaultTexture(selectedMenu, "info");
+    if (!infoBg || !infoBg->Mem)
+        infoBg = thmGetTexture(INFO_BG);
+    if (infoBg && infoBg->Mem)
+        rmDrawPixmap(infoBg, 0, 0, ALIGN_NONE, screenW, screenH, SCALING_NONE, gDefaultCol);
+
+    opluiStrPoolNext = 0;
+    opluiImgCmdNext = 0;
+
+    // Resolve screenshots (SCR / SCR2) with SCREEN_DEFAULT fallback
+    GSTEXTURE *scr1Tex = NULL;
+    GSTEXTURE *scr2Tex = NULL;
+    if (gEnableArt) {
+        RNRenderCtx artCtx;
+        memset(&artCtx, 0, sizeof(artCtx));
+        artCtx.menu = selectedMenu;
+        artCtx.item = cur;
+        scr1Tex = rnResolveImageTexture(&artCtx, RN_IMG_ART_SCR, -1);
+        scr2Tex = rnResolveImageTexture(&artCtx, RN_IMG_ART_SCR2, -1);
+    }
+    if (!scr1Tex || !scr1Tex->Mem)
+        scr1Tex = rnFindInfoDefaultTexture(selectedMenu, "screen");
+    if (!scr2Tex || !scr2Tex->Mem)
+        scr2Tex = rnFindInfoDefaultTexture(selectedMenu, "screen");
+
+    // Resolve attribute badges
+    const char *badgeAttrs[5] = {"#Media", "#Format", "Vmode", "Aspect", "Scan"};
+    GSTEXTURE *badgeTex[5];
+    for (int i = 0; i < 5; i++)
+        badgeTex[i] = rnResolveAttrImage(selectedMenu, itemConfig, badgeAttrs[i], NULL);
+
+    GSTEXTURE *ratingTex = rnResolveAttrImage(selectedMenu, itemConfig, "Rating", "Rating_0");
+    GSTEXTURE *deviceTex = rnResolveAttrImage(selectedMenu, itemConfig, "Device", NULL);
+
+    RNColor colText = rnGStoColor(gTheme->textColor);
+
+    Clay_SetCurrentContext(opluiContext);
+    Clay_SetLayoutDimensions((Clay_Dimensions){(float)screenW, (float)screenH});
+    Clay_BeginLayout();
+
+    // <View style={styles.infoScreen}>
+    CLAY(CLAY_ID("InfoScreen"), {
+        .layout = {
+            .sizing = {CLAY_SIZING_FIXED((float)screenW), CLAY_SIZING_FIXED((float)screenH)},
+            .padding = {33, 33, 28, 12},
+            .childGap = 6,
+            .layoutDirection = CLAY_TOP_TO_BOTTOM,
+        },
+    }) {
+        // <View style={styles.metaRow}> (Metadata left + Device badge top-right)
+        CLAY(CLAY_ID("InfoMetaRow"), {
+            .layout = {
+                .sizing = {CLAY_SIZING_GROW(0), CLAY_SIZING_FIXED(190)},
+                .childGap = 8,
+                .layoutDirection = CLAY_LEFT_TO_RIGHT,
+            },
+        }) {
+            CLAY(CLAY_ID("InfoMetaCol"), {
+                .layout = {
+                    .sizing = {CLAY_SIZING_GROW(0), CLAY_SIZING_GROW(0)},
+                    .childGap = 0,
+                    .layoutDirection = CLAY_TOP_TO_BOTTOM,
+                },
+            }) {
+                const char *labels[5] = {"Title:", "Genre:", "Release:", "Developer:", "Size:"};
+                const char *keys[5] = {"Title", "Genre", "Release", "Developer", "#Size"};
+                const char *suffixes[5] = {NULL, NULL, NULL, NULL, "MiB"};
+                for (int i = 0; i < 5; i++) {
+                    CLAY(CLAY_IDI("InfoLine", i), {
+                        .layout = {
+                            .sizing = {CLAY_SIZING_GROW(0), CLAY_SIZING_FIXED(19)},
+                            .childAlignment = {.y = CLAY_ALIGN_Y_CENTER},
+                        },
+                    }) {
+                        CLAY_TEXT(rnFormatInfoAttr(itemConfig, labels[i], keys[i], suffixes[i]), CLAY_TEXT_CONFIG({
+                            .textColor = rnColorToClay(colText, 0),
+                            .fontId = 0,
+                            .lineHeight = 18,
+                            .wrapMode = CLAY_TEXT_WRAP_NONE,
+                        }));
+                    }
+                }
+
+                // Description (wrapped up to ~80px)
+                CLAY(CLAY_ID("InfoDesc"), {
+                    .layout = {
+                        .sizing = {CLAY_SIZING_GROW(0), CLAY_SIZING_FIXED(84)},
+                        .childAlignment = {.y = CLAY_ALIGN_Y_TOP},
+                    },
+                }) {
+                    CLAY_TEXT(rnFormatInfoAttr(itemConfig, "Description:", "Description", NULL), CLAY_TEXT_CONFIG({
+                        .textColor = rnColorToClay(colText, 0),
+                        .fontId = 0,
+                        .lineHeight = 18,
+                        .wrapMode = CLAY_TEXT_WRAP_WORDS,
+                    }));
+                }
+            }
+
+            if (deviceTex && deviceTex->Mem) {
+                CLAY(CLAY_ID("InfoDeviceWrap"), {
+                    .layout = {
+                        .sizing = {CLAY_SIZING_FIXED(56), CLAY_SIZING_FIXED(40)},
+                        .childAlignment = {.x = CLAY_ALIGN_X_RIGHT, .y = CLAY_ALIGN_Y_TOP},
+                    },
+                }) {
+                    rnDefaultImage(30, deviceTex, NULL, 48.0f, 32.0f, RN_RESIZE_CONTAIN);
+                }
+            }
+        }
+
+        // <View style={styles.badgesRow}> (Media/Format/Vmode/Aspect/Scan + Rating stars)
+        CLAY(CLAY_ID("InfoBadgesRow"), {
+            .layout = {
+                .sizing = {CLAY_SIZING_GROW(0), CLAY_SIZING_FIXED(26)},
+                .childAlignment = {.y = CLAY_ALIGN_Y_CENTER},
+                .layoutDirection = CLAY_LEFT_TO_RIGHT,
+            },
+        }) {
+            CLAY(CLAY_ID("InfoBadgesLeft"), {
+                .layout = {
+                    .sizing = {CLAY_SIZING_FIT(0), CLAY_SIZING_FIXED(24)},
+                    .childGap = 13,
+                    .childAlignment = {.y = CLAY_ALIGN_Y_CENTER},
+                    .layoutDirection = CLAY_LEFT_TO_RIGHT,
+                },
+            }) {
+                for (int i = 0; i < 5; i++) {
+                    if (badgeTex[i] && badgeTex[i]->Mem)
+                        rnDefaultImage((uint32_t)(40 + i), badgeTex[i], NULL, 42.0f, 22.0f, RN_RESIZE_CONTAIN);
+                }
+            }
+
+            CLAY(CLAY_ID("InfoBadgesSpacer"), {
+                .layout = {.sizing = {CLAY_SIZING_GROW(0), CLAY_SIZING_FIXED(1)}},
+            }) {}
+
+            if (ratingTex && ratingTex->Mem)
+                rnDefaultImage(46, ratingTex, NULL, 86.0f, 22.0f, RN_RESIZE_CONTAIN);
+        }
+
+        // Divider clearance spacer so screenshots sit cleanly below INFO_BG line
+        CLAY(CLAY_ID("InfoDivSpacer"), {
+            .layout = {.sizing = {CLAY_SIZING_GROW(0), CLAY_SIZING_FIXED(12)}},
+        }) {}
+
+        // <View style={styles.screenshotsRow}> (SCR and SCR2 side by side)
+        CLAY(CLAY_ID("InfoScreensRow"), {
+            .layout = {
+                .sizing = {CLAY_SIZING_GROW(0), CLAY_SIZING_FIXED(156)},
+                .childGap = 96,
+                .childAlignment = {.x = CLAY_ALIGN_X_CENTER, .y = CLAY_ALIGN_Y_CENTER},
+                .layoutDirection = CLAY_LEFT_TO_RIGHT,
+            },
+        }) {
+            if (scr1Tex && scr1Tex->Mem)
+                rnDefaultImage(50, scr1Tex, NULL, 173.0f, 148.0f, RN_RESIZE_CONTAIN);
+            if (scr2Tex && scr2Tex->Mem)
+                rnDefaultImage(51, scr2Tex, NULL, 173.0f, 148.0f, RN_RESIZE_CONTAIN);
+        }
+
+        // Push hints bar to bottom
+        CLAY(CLAY_ID("InfoBottomSpacer"), {
+            .layout = {.sizing = {CLAY_SIZING_GROW(0), CLAY_SIZING_GROW(0)}},
+        }) {}
+
+        // <View style={styles.infoHintsBar}> ([X] Run  [O] Back)
+        CLAY(CLAY_ID("InfoHintsBar"), {
+            .layout = {
+                .sizing = {CLAY_SIZING_GROW(0), CLAY_SIZING_FIXED(26)},
+                .childGap = 14,
+                .childAlignment = {.x = CLAY_ALIGN_X_CENTER, .y = CLAY_ALIGN_Y_CENTER},
+                .layoutDirection = CLAY_LEFT_TO_RIGHT,
+            },
+        }) {
+            unsigned int runIconId = (gSelectButton == KEY_CIRCLE) ? CIRCLE_ICON : CROSS_ICON;
+            unsigned int backIconId = (gSelectButton == KEY_CIRCLE) ? CROSS_ICON : CIRCLE_ICON;
+            GSTEXTURE *runIcon = thmGetTexture(runIconId);
+            GSTEXTURE *backIcon = thmGetTexture(backIconId);
+
+            CLAY(CLAY_ID("InfoHintRun"), {
+                .layout = {
+                    .sizing = {CLAY_SIZING_FIT(0), CLAY_SIZING_FIXED(20)},
+                    .childGap = 4,
+                    .childAlignment = {.y = CLAY_ALIGN_Y_CENTER},
+                    .layoutDirection = CLAY_LEFT_TO_RIGHT,
+                },
+            }) {
+                if (runIcon && runIcon->Mem)
+                    rnDefaultImage(60, runIcon, NULL, 16.0f, 16.0f, RN_RESIZE_CONTAIN);
+                CLAY_TEXT(rnPoolString(_l(_STR_RUN)), CLAY_TEXT_CONFIG({
+                    .textColor = rnColorToClay(colText, 0),
+                    .fontId = 0,
+                    .lineHeight = 18,
+                }));
+            }
+
+            CLAY(CLAY_ID("InfoHintBack"), {
+                .layout = {
+                    .sizing = {CLAY_SIZING_FIT(0), CLAY_SIZING_FIXED(20)},
+                    .childGap = 4,
+                    .childAlignment = {.y = CLAY_ALIGN_Y_CENTER},
+                    .layoutDirection = CLAY_LEFT_TO_RIGHT,
+                },
+            }) {
+                if (backIcon && backIcon->Mem)
+                    rnDefaultImage(61, backIcon, NULL, 16.0f, 16.0f, RN_RESIZE_CONTAIN);
+                CLAY_TEXT(rnPoolString(_l(_STR_BACK)), CLAY_TEXT_CONFIG({
+                    .textColor = rnColorToClay(colText, 0),
+                    .fontId = 0,
+                    .lineHeight = 18,
+                }));
+            }
+        }
+    }
+
+    Clay_RenderCommandArray commands = Clay_EndLayout(1.0f / 60.0f);
+    rnExecuteRenderCommands(commands);
+}

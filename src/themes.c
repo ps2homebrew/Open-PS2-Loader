@@ -1,5 +1,6 @@
 #include "include/opl.h"
 #include "include/themes.h"
+#include "include/oplui.h"
 #include "include/util.h"
 #include "include/gui.h"
 #include "include/renderman.h"
@@ -1128,9 +1129,50 @@ GSTEXTURE *thmGetTexture(unsigned int id)
     }
 }
 
+void thmDrawDialogBackground(void)
+{
+    if (gTheme && gTheme->dialogStyle.hasCustomBg && gTheme->dialogStyle.bgTexture.Mem) {
+        rmDrawPixmap(&gTheme->dialogStyle.bgTexture, 0, 0, ALIGN_NONE, screenWidth, screenHeight, SCALING_NONE, gDefaultCol);
+    } else {
+        guiDrawBGPlasma();
+    }
+
+    if (gTheme && gTheme->dialogStyle.hasBgOverlay) {
+        rmDrawRect(0, 0, screenWidth, screenHeight, gTheme->dialogStyle.bgOverlayColor);
+    }
+}
+
+int thmGetDialogFont(void)
+{
+    if (!gTheme)
+        return FNT_DEFAULT;
+    int slot = gTheme->dialogStyle.fontSlot;
+    if (slot < 0 || slot >= THM_MAX_FONTS)
+        slot = 0;
+    return gTheme->fonts[slot];
+}
+
+u64 thmGetDialogBorderColor(void)
+{
+    if (!gTheme)
+        return gColWhite;
+    return gTheme->dialogStyle.borderColor;
+}
+
 static void thmFree(theme_t *theme)
 {
     if (theme) {
+        if (theme->opluiTheme) {
+            opluiFreeTheme(theme->opluiTheme);
+            theme->opluiTheme = NULL;
+        }
+
+        if (theme->dialogStyle.hasCustomBg && theme->dialogStyle.bgTexture.Mem) {
+            rmUnloadTexture(&theme->dialogStyle.bgTexture);
+            texFree(&theme->dialogStyle.bgTexture);
+            theme->dialogStyle.hasCustomBg = 0;
+        }
+
         // free elements
         freeGUIElems(&theme->mainElems);
         freeGUIElems(&theme->infoElems);
@@ -1254,6 +1296,12 @@ static void thmLoad(const char *themePath)
     newT->useDefault = 1;
     newT->usedHeight = 480;
     thmSetColors(newT);
+    newT->dialogStyle.hasCustomBg = 0;
+    newT->dialogStyle.hasBgOverlay = 0;
+    newT->dialogStyle.bgOverlayColor = gColDarker;
+    newT->dialogStyle.borderColor = gColWhite;
+    newT->dialogStyle.fontSlot = 0;
+    newT->opluiTheme = NULL;
     newT->mainElems.first = NULL;
     newT->mainElems.last = NULL;
     newT->infoElems.first = NULL;
@@ -1381,6 +1429,10 @@ static void thmLoad(const char *themePath)
     if (!themePath)
         for (i = ELF_FORMAT; i <= VMODE_PAL; i++)
             thmLoadResource(&newT->textures[i], i, NULL, GS_PSM_CT32, 1);
+
+    // Load optional OPL-UI declarative theme (theme.oplui) if present in theme directory
+    if (themePath)
+        opluiLoadTheme(themePath, newT);
 
     gTheme = newT;
     thmFree(curT);

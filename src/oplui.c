@@ -22,14 +22,43 @@
 #define CLAY_IMPLEMENTATION
 #include "thirdparty/clay.h"
 
-#define OPLUI_MAX_ELEMENTS        192
-#define OPLUI_MAX_TEXT_WORDS      512
+#define OPLUI_MAX_ELEMENTS        128
+#define OPLUI_MAX_TEXT_WORDS      320
 #define OPLUI_TEXT_BUF_SIZE       256
 #define OPLUI_DEFAULT_LINE_HEIGHT 18
 #define OPLUI_MAX_DEPTH           24
 #define OPLUI_STR_POOL_SLOTS      48
 #define OPLUI_STR_POOL_LEN        128
 #define OPLUI_IMAGE_CMD_SLOTS     64
+#define OPLUI_MAX_FOCUSABLES      32
+#define OPLUI_TEXT_CACHE_SLOTS    32
+
+typedef enum {
+    RN_STATE_NORMAL = 0,
+    RN_STATE_ACTIVE,
+    RN_STATE_FOCUS,
+    RN_STATE_DISABLED,
+} RNVisualState;
+
+typedef struct
+{
+    int32_t focusId; // Static nodeIdx (0..1023) or dynamic tab ID (10000+)
+    int16_t nodeIdx;
+    int16_t focusTargetNode;
+    Clay_ElementId clayId;
+    float x;
+    float y;
+    float w;
+    float h;
+    uint8_t type;
+    uint8_t focusFlags;
+    uint8_t action;
+    uint8_t horizontal;
+    uint8_t dataSource;
+    int16_t numColumns;
+    int16_t nextFocus[4]; // OPLUI_DIR_UP / DOWN / LEFT / RIGHT
+    menu_list_t *boundMenu;
+} RNFocusEntry;
 
 typedef struct
 {
@@ -55,9 +84,14 @@ typedef struct
 {
     RNThemeData *theme;
     menu_list_t *menu;
+    menu_list_t *selectedMenu; // Root active menu (for active tab highlight)
     submenu_list_t *item;
     config_set_t *itemConfig;
-    int isSelected;
+    uint8_t visualState; // RNVisualState inherited by child View/Text/Image
+    uint8_t inFlatList;
+    uint8_t inDeviceList;
+    uint8_t deviceListFlags;
+    int deviceSlot;
     int depth;
     uint32_t instanceCounter;
     float focusAnimT;
@@ -75,6 +109,11 @@ static int opluiImgCmdNext = 0;
 static int opluiLastSelectedId = -1;
 static float opluiFocusAnim = 1.0f;
 static int opluiTabsFocused = 0;
+
+static RNFocusEntry opluiFocusables[OPLUI_MAX_FOCUSABLES];
+static int opluiFocusableCount = 0;
+static int32_t opluiFocusedNode = -1;
+static int opluiFocusScreenType = -1;
 
 static char opluiClockBuf[16] = "00:00";
 static int opluiClockFrame = 0;
@@ -152,25 +191,91 @@ static void rnHandleError(Clay_ErrorData errorData)
     (void)errorData;
 }
 
+static int rnIsWideAspect(void)
+{
+    return (rmWideScale(4) == 3) ? 1 : 0;
+}
+
+// Logical square-pixel canvas for Clay:
+// - 4:3 (Widescreen OFF): 640 x 480
+// - 16:9 (Widescreen ON / 720p / 1080i): 854 x 480
+static void rnGetLogicalExtents(int *w, int *h)
+{
+    int sw = 640;
+    int sh = 480;
+    rmGetScreenExtents(&sw, &sh);
+    if (rnIsWideAspect())
+        sw = (sw * 4 + 2) / 3; // 640 -> 854
+    if (w)
+        *w = sw;
+    if (h)
+        *h = sh;
+}
+
+// Maps a logical Clay X coordinate (0..640 or 0..854) into renderman's virtual 640-wide X space
+static int rnLogicalToRmX(float lx)
+{
+    float rx = rnIsWideAspect() ? (lx * 0.75f) : lx;
+    return (int)(rx + (rx >= 0.0f ? 0.5f : -0.5f));
+}
+
+// Maps a renderman virtual 640-wide width into logical Clay square-pixel width
+static float rnRmToLogicalW(int rmW)
+{
+    return rnIsWideAspect() ? ((float)rmW * (4.0f / 3.0f)) : (float)rmW;
+}
+
+typedef struct
+{
+    uint32_t hash;
+    int16_t len;
+    int8_t fontId;
+    int8_t wide;
+    float width;
+} RNTextMeasureCacheEntry;
+
+static RNTextMeasureCacheEntry opluiTextCache[OPLUI_TEXT_CACHE_SLOTS];
+
 static Clay_Dimensions rnMeasureText(Clay_StringSlice text, Clay_TextElementConfig *config, void *userData)
 {
     (void)userData;
-    char buf[OPLUI_TEXT_BUF_SIZE];
     int len = text.length;
     if (len < 0)
         len = 0;
-    if (len >= (int)sizeof(buf))
-        len = (int)sizeof(buf) - 1;
+    if (len >= OPLUI_TEXT_BUF_SIZE)
+        len = OPLUI_TEXT_BUF_SIZE - 1;
 
+    int fontId = (config && config->fontId < THM_MAX_FONTS && gTheme) ? gTheme->fonts[config->fontId] : FNT_DEFAULT;
+    int height = (config && config->lineHeight > 0) ? config->lineHeight : OPLUI_DEFAULT_LINE_HEIGHT;
+    int wide = rnIsWideAspect();
+
+    // Fast FNV-1a lookup to avoid redundant fntCalcDimensions() calls at 60 FPS
+    uint32_t h = 2166136261u;
+    for (int i = 0; i < len; i++) {
+        h ^= (uint8_t)text.chars[i];
+        h *= 16777619u;
+    }
+    uint32_t slot = (h ^ (uint32_t)fontId) & (OPLUI_TEXT_CACHE_SLOTS - 1);
+    RNTextMeasureCacheEntry *ce = &opluiTextCache[slot];
+    if (ce->hash == h && ce->len == (int16_t)len && ce->fontId == (int8_t)fontId && ce->wide == (int8_t)wide) {
+        Clay_Dimensions cached = {ce->width, (float)height};
+        return cached;
+    }
+
+    char buf[OPLUI_TEXT_BUF_SIZE];
     memcpy(buf, text.chars, len);
     buf[len] = '\0';
 
-    int fontId = (config && config->fontId < THM_MAX_FONTS && gTheme) ? gTheme->fonts[config->fontId] : FNT_DEFAULT;
-    // fntCalcDimensions returns native screen pixels; convert to virtual 640x480 for Clay layout
-    int width = rmUnScaleX(fntCalcDimensions(fontId, buf));
-    int height = (config && config->lineHeight > 0) ? config->lineHeight : OPLUI_DEFAULT_LINE_HEIGHT;
+    // fntCalcDimensions returns native screen pixels -> virtual 640 -> logical Clay square-pixel width
+    float width = rnRmToLogicalW(rmUnScaleX(fntCalcDimensions(fontId, buf)));
 
-    Clay_Dimensions dims = {(float)width, (float)height};
+    ce->hash = h;
+    ce->len = (int16_t)len;
+    ce->fontId = (int8_t)fontId;
+    ce->wide = (int8_t)wide;
+    ce->width = width;
+
+    Clay_Dimensions dims = {width, (float)height};
     return dims;
 }
 
@@ -220,10 +325,11 @@ static void rnUpdateClock(void)
     }
 }
 
-// Draws a texture inside box (x,y,w,h) honoring React Native resizeMode and 16:9 widescreen aspect ratio (never squished!)
-static void rnDrawImageInBox(const RNImageDrawCmd *img, int x, int y, int w, int h)
+// Draws a texture inside logical square-pixel box (lx,ly,lw,lh) honoring React Native resizeMode.
+// Mapping logical X -> renderman 640-wide space automatically preserves 1:1 square pixels in both 4:3 and 16:9!
+static void rnDrawImageInBox(const RNImageDrawCmd *img, float lx, float ly, float lw, float lh)
 {
-    if (!img || !img->tex || !img->tex->Mem || w <= 0 || h <= 0)
+    if (!img || !img->tex || !img->tex->Mem || lw <= 0.0f || lh <= 0.0f)
         return;
 
     GSTEXTURE *tex = img->tex;
@@ -231,52 +337,54 @@ static void rnDrawImageInBox(const RNImageDrawCmd *img, int x, int y, int w, int
     // Isometric case overlay mode (e.g. PS2 DVD case around cover art)
     if (img->overlay && img->overlay->source.Mem) {
         image_texture_t *ov = img->overlay;
-        int cx = x + (w / 2);
-        int cy = y + (h / 2);
+        int cx = rnLogicalToRmX(lx + lw * 0.5f);
+        int cy = (int)(ly + lh * 0.5f + 0.5f);
         rmDrawOverlayPixmap(&ov->source, cx, cy, ALIGN_CENTER, DIM_UNDEF, DIM_UNDEF, SCALING_RATIO, gDefaultCol,
                             tex, ov->upperLeft_x, ov->upperLeft_y, ov->upperRight_x, ov->upperRight_y,
                             ov->lowerLeft_x, ov->lowerLeft_y, ov->lowerRight_x, ov->lowerRight_y);
         return;
     }
 
-    int drawX = x;
-    int drawY = y;
-    int drawW = w;
-    int drawH = h;
-    short scaling = SCALING_NONE;
+    float drawLX = lx;
+    float drawLY = ly;
+    float drawLW = lw;
+    float drawLH = lh;
 
     if (img->resizeMode == RN_RESIZE_STRETCH) {
-        scaling = SCALING_NONE;
+        // Fill logical box as-is
     } else if (img->resizeMode == RN_RESIZE_CENTER) {
-        // Native texture size centered in box, aspect-corrected for 16:9
-        int natW = rmWideScale(tex->Width);
-        int natH = tex->Height;
-        drawW = natW;
-        drawH = natH;
-        drawX = x + (w - drawW) / 2;
-        drawY = y + (h - drawH) / 2;
-        scaling = SCALING_NONE;
+        // Native square-pixel texture size centered in logical box
+        drawLW = (float)tex->Width;
+        drawLH = (float)tex->Height;
+        drawLX = lx + (lw - drawLW) * 0.5f;
+        drawLY = ly + (lh - drawLH) * 0.5f;
     } else {
-        // RN_RESIZE_CONTAIN (or COVER): preserve real texture aspect ratio + 16:9 widescreen correction!
-        float aspectTexW = (float)rmWideScale(tex->Width);
-        float aspectTexH = (float)tex->Height;
-        if (aspectTexW > 0.0f && aspectTexH > 0.0f) {
-            float scaleW = (float)w / aspectTexW;
-            float scaleH = (float)h / aspectTexH;
+        // RN_RESIZE_CONTAIN (or COVER): preserve real square-pixel texture aspect ratio
+        float texW = (float)tex->Width;
+        float texH = (float)tex->Height;
+        if (texW > 0.0f && texH > 0.0f) {
+            float scaleW = lw / texW;
+            float scaleH = lh / texH;
             float sc = (img->resizeMode == RN_RESIZE_COVER) ? (scaleW > scaleH ? scaleW : scaleH) : (scaleW < scaleH ? scaleW : scaleH);
-            drawW = (int)(aspectTexW * sc);
-            drawH = (int)(aspectTexH * sc);
-            drawX = x + (w - drawW) / 2;
-            drawY = y + (h - drawH) / 2;
+            drawLW = texW * sc;
+            drawLH = texH * sc;
+            drawLX = lx + (lw - drawLW) * 0.5f;
+            drawLY = ly + (lh - drawLH) * 0.5f;
         }
-        scaling = SCALING_NONE;
     }
+
+    int drawX = rnLogicalToRmX(drawLX);
+    int drawW = rnLogicalToRmX(drawLX + drawLW) - drawX;
+    int drawY = (int)(drawLY + 0.5f);
+    int drawH = (int)(drawLH + 0.5f);
+    if (drawW <= 0 || drawH <= 0)
+        return;
 
     int r = rnResolveRadius(drawW, drawH, img->borderRadius, img->borderRadiusPct);
     if (r > 1)
-        rmDrawRoundedPixmap(tex, drawX, drawY, drawW, drawH, r, scaling, img->tint);
+        rmDrawRoundedPixmap(tex, drawX, drawY, drawW, drawH, r, SCALING_NONE, img->tint);
     else
-        rmDrawPixmap(tex, drawX, drawY, ALIGN_NONE, drawW, drawH, scaling, img->tint);
+        rmDrawPixmap(tex, drawX, drawY, ALIGN_NONE, drawW, drawH, SCALING_NONE, img->tint);
 }
 
 void opluiInit(void)
@@ -344,8 +452,278 @@ void opluiSetTabsFocused(int focused)
     opluiTabsFocused = focused ? 1 : 0;
 }
 
+int opluiHasFocusables(void)
+{
+    return (opluiFocusableCount > 0) ? 1 : 0;
+}
+
+int opluiGetFocusedNode(void)
+{
+    return (int)opluiFocusedNode;
+}
+
+void opluiSetFocusedNode(int16_t nodeIdx)
+{
+    if (opluiFocusedNode != nodeIdx) {
+        opluiFocusedNode = nodeIdx;
+        opluiFocusAnim = 0.0f;
+    }
+}
+
+void opluiResetFocus(void)
+{
+    opluiFocusableCount = 0;
+    opluiFocusedNode = -1;
+    opluiFocusScreenType = -1;
+    opluiTabsFocused = 0;
+}
+
+static const RNFocusEntry *rnFindFocusableById(int32_t focusId)
+{
+    for (int i = 0; i < opluiFocusableCount; i++) {
+        if (opluiFocusables[i].focusId == focusId)
+            return &opluiFocusables[i];
+    }
+    return NULL;
+}
+
+static const RNFocusEntry *rnFindFocusableByNode(int16_t nodeIdx)
+{
+    for (int i = 0; i < opluiFocusableCount; i++) {
+        if (opluiFocusables[i].focusId == (int32_t)nodeIdx || opluiFocusables[i].nodeIdx == nodeIdx)
+            return &opluiFocusables[i];
+    }
+    return NULL;
+}
+
+static void rnRegisterFocusableEx(int32_t focusId, int16_t nodeIdx, Clay_ElementId clayId, const RNNode *n, uint8_t extraFlags, uint8_t actionOverride, menu_list_t *boundMenu)
+{
+    if (!n || opluiFocusableCount >= OPLUI_MAX_FOCUSABLES)
+        return;
+    if (rnFindFocusableById(focusId) != NULL)
+        return;
+
+    RNFocusEntry *e = &opluiFocusables[opluiFocusableCount++];
+    memset(e, 0, sizeof(*e));
+    e->focusId = focusId;
+    e->nodeIdx = nodeIdx;
+    e->focusTargetNode = n->focusTargetNode;
+    e->clayId = clayId;
+    e->type = n->type;
+    e->focusFlags = n->focusFlags | extraFlags;
+    e->action = (actionOverride != RN_ACTION_NONE) ? actionOverride : n->action;
+    e->horizontal = n->horizontal;
+    e->dataSource = n->dataSource;
+    e->numColumns = (n->numColumns > 1) ? n->numColumns : 1;
+    e->nextFocus[OPLUI_DIR_UP] = n->nextFocusUp;
+    e->nextFocus[OPLUI_DIR_DOWN] = n->nextFocusDown;
+    e->nextFocus[OPLUI_DIR_LEFT] = n->nextFocusLeft;
+    e->nextFocus[OPLUI_DIR_RIGHT] = n->nextFocusRight;
+    e->boundMenu = boundMenu;
+}
+
+static void rnRegisterFocusable(int16_t nodeIdx, Clay_ElementId clayId, const RNNode *n)
+{
+    rnRegisterFocusableEx((int32_t)nodeIdx, nodeIdx, clayId, n, 0, RN_ACTION_NONE, NULL);
+}
+
+static void rnFinalizeFocusBounds(void)
+{
+    int focusedValid = 0;
+    int32_t initialId = -1;
+    int32_t firstFlatList = -1;
+
+    for (int i = 0; i < opluiFocusableCount; i++) {
+        RNFocusEntry *e = &opluiFocusables[i];
+        Clay_ElementData data = Clay_GetElementData(e->clayId);
+        if (data.found) {
+            e->x = data.boundingBox.x;
+            e->y = data.boundingBox.y;
+            e->w = data.boundingBox.width;
+            e->h = data.boundingBox.height;
+        }
+        if (e->focusId == opluiFocusedNode)
+            focusedValid = 1;
+        if (initialId < 0 && (e->focusFlags & RN_FLAG_INITIAL_FOCUS))
+            initialId = e->focusId;
+        if (firstFlatList < 0 && e->type == RN_FLATLIST)
+            firstFlatList = e->focusId;
+    }
+
+    if (!focusedValid) {
+        if (initialId >= 0)
+            opluiFocusedNode = initialId;
+        else if (firstFlatList >= 0)
+            opluiFocusedNode = firstFlatList;
+        else if (opluiFocusableCount > 0)
+            opluiFocusedNode = opluiFocusables[0].focusId;
+        else
+            opluiFocusedNode = -1;
+    }
+}
+
+int opluiGetFocusedInfo(uint8_t *outType, uint8_t *outFlags, uint8_t *outAction, uint8_t *outHorizontal, int16_t *outCols, uint8_t *outDataSource)
+{
+    const RNFocusEntry *cur = rnFindFocusableById(opluiFocusedNode);
+    if (!cur)
+        return 0;
+    if (outType)
+        *outType = cur->type;
+    if (outFlags)
+        *outFlags = cur->focusFlags;
+    if (outAction)
+        *outAction = cur->action;
+    if (outHorizontal)
+        *outHorizontal = cur->horizontal;
+    if (outCols)
+        *outCols = cur->numColumns;
+    if (outDataSource)
+        *outDataSource = cur->dataSource;
+    return 1;
+}
+
+menu_list_t *opluiGetFocusedDeviceMenu(void)
+{
+    const RNFocusEntry *cur = rnFindFocusableById(opluiFocusedNode);
+    return cur ? cur->boundMenu : NULL;
+}
+
+int16_t opluiGetFocusedTargetNode(void)
+{
+    const RNFocusEntry *cur = rnFindFocusableById(opluiFocusedNode);
+    return cur ? cur->focusTargetNode : -1;
+}
+
+int opluiMoveFocus(int dir)
+{
+    if (dir < 0 || dir > 3 || opluiFocusableCount <= 1)
+        return 0;
+
+    const RNFocusEntry *cur = rnFindFocusableById(opluiFocusedNode);
+    if (!cur)
+        return 0;
+
+    // 1. Explicit nextFocus override
+    int16_t explicitTarget = cur->nextFocus[dir];
+    if (explicitTarget >= 0) {
+        const RNFocusEntry *target = rnFindFocusableByNode(explicitTarget);
+        if (target && target->focusId != cur->focusId) {
+            opluiFocusedNode = target->focusId;
+            opluiFocusAnim = 0.0f;
+            return 1;
+        }
+    }
+
+    // 2. Automatic spatial navigation using Clay bounding boxes (span-aware so wide lists are never skipped)
+    float curL = cur->x;
+    float curR = cur->x + cur->w;
+    float curT = cur->y;
+    float curB = cur->y + cur->h;
+    float curCx = cur->x + cur->w * 0.5f;
+    float curCy = cur->y + cur->h * 0.5f;
+    int32_t bestFocusId = -1;
+    float bestScore = 1e30f;
+
+    for (int i = 0; i < opluiFocusableCount; i++) {
+        const RNFocusEntry *cand = &opluiFocusables[i];
+        if (cand->focusId == cur->focusId || cand->w <= 0.0f || cand->h <= 0.0f)
+            continue;
+
+        float candL = cand->x;
+        float candR = cand->x + cand->w;
+        float candT = cand->y;
+        float candB = cand->y + cand->h;
+        float candCx = cand->x + cand->w * 0.5f;
+        float candCy = cand->y + cand->h * 0.5f;
+
+        float primary = 0.0f;
+        float perp = 0.0f;
+        if (dir == OPLUI_DIR_UP) {
+            if (candCy >= curCy - 1.0f)
+                continue;
+            primary = (curT >= candB) ? (curT - candB) : (curCy - candCy);
+            if (curCx < candL)
+                perp = candL - curCx;
+            else if (curCx > candR)
+                perp = curCx - candR;
+            else
+                perp = 0.0f;
+        } else if (dir == OPLUI_DIR_DOWN) {
+            if (candCy <= curCy + 1.0f)
+                continue;
+            primary = (candT >= curB) ? (candT - curB) : (candCy - curCy);
+            if (curCx < candL)
+                perp = candL - curCx;
+            else if (curCx > candR)
+                perp = curCx - candR;
+            else
+                perp = 0.0f;
+        } else if (dir == OPLUI_DIR_LEFT) {
+            if (candCx >= curCx - 1.0f)
+                continue;
+            primary = (curL >= candR) ? (curL - candR) : (curCx - candCx);
+            if (curCy < candT)
+                perp = candT - curCy;
+            else if (curCy > candB)
+                perp = curCy - candB;
+            else
+                perp = 0.0f;
+        } else { // OPLUI_DIR_RIGHT
+            if (candCx <= curCx + 1.0f)
+                continue;
+            primary = (candL >= curR) ? (candL - curR) : (candCx - curCx);
+            if (curCy < candT)
+                perp = candT - curCy;
+            else if (curCy > candB)
+                perp = curCy - candB;
+            else
+                perp = 0.0f;
+        }
+
+        float score = primary + 4.0f * perp;
+        if (score < bestScore) {
+            bestScore = score;
+            bestFocusId = cand->focusId;
+        }
+    }
+
+    if (bestFocusId >= 0) {
+        opluiFocusedNode = bestFocusId;
+        opluiFocusAnim = 0.0f;
+        return 1;
+    }
+    return 0;
+}
+
+menu_list_t *opluiResolveFlatListMenu(menu_list_t *selectedMenu, uint8_t dataSource)
+{
+    if (!selectedMenu || dataSource == RN_DATA_CURRENT_MENU)
+        return selectedMenu;
+
+    // Rewind to head of the menu_list_t doubly-linked list
+    menu_list_t *head = selectedMenu;
+    while (head->prev)
+        head = head->prev;
+
+    for (menu_list_t *m = head; m; m = m->next) {
+        if (!m->item || !m->item->userdata)
+            continue;
+        item_list_t *list = (item_list_t *)m->item->userdata;
+        if (dataSource == RN_DATA_BDM && list->mode >= BDM_MODE && list->mode <= BDM_MODE4)
+            return m;
+        if (dataSource == RN_DATA_ETH && list->mode == ETH_MODE)
+            return m;
+        if (dataSource == RN_DATA_HDD && list->mode == HDD_MODE)
+            return m;
+        if (dataSource == RN_DATA_APPS && list->mode == APP_MODE)
+            return m;
+    }
+    return selectedMenu;
+}
+
 void opluiFreeTheme(void *opluiTheme)
 {
+    opluiResetFocus();
     RNThemeData *td = (RNThemeData *)opluiTheme;
     if (!td)
         return;
@@ -499,20 +877,62 @@ int opluiLoadTheme(const char *themePath, theme_t *theme)
     if (imgEntries)
         free(imgEntries);
 
-    // Allocate artwork caches only for art sources used by this theme
+    // Allocate optimized artwork caches only for art sources used by this theme
     uint8_t usedArt[RN_IMG_COUNT];
+    uint8_t artRadius[RN_IMG_COUNT];
     memset(usedArt, 0, sizeof(usedArt));
+    memset(artRadius, 0, sizeof(artRadius));
     for (uint16_t i = 0; i < td->header.nodeCount; i++) {
         uint8_t s = td->nodes[i].imageSource;
-        if (td->nodes[i].type == RN_IMAGE && s >= RN_IMG_ART_COVER && s <= RN_IMG_ART_SCR2)
+        if (td->nodes[i].type == RN_IMAGE && s >= RN_IMG_ART_COVER && s <= RN_IMG_ART_SCR2) {
             usedArt[s] = 1;
+            int16_t sidx = td->nodes[i].styleIdx;
+            if (td->styles && sidx >= 0 && sidx < (int16_t)td->header.styleCount) {
+                uint8_t r = td->styles[sidx].borderRadius;
+                if (!td->styles[sidx].borderRadiusPct && r > artRadius[s])
+                    artRadius[s] = r;
+            }
+        }
     }
     for (uint8_t s = RN_IMG_ART_COVER; s <= RN_IMG_ART_SCR2; s++) {
         if (usedArt[s]) {
-            int cacheSize = (s == RN_IMG_ART_COVER) ? 10 : 3;
-            td->artCaches[s] = cacheInitCache(theme->gameCacheCount, NULL, 0, rnArtSuffix(s), cacheSize);
-            if (td->artCaches[s])
+            int cacheSize = 2;
+            int maxW = 0, maxH = 0;
+            int use16Bit = 1;
+            int bakeRadius = 0;
+
+            if (s == RN_IMG_ART_COVER) {
+                cacheSize = 8;
+                maxW = 160;
+                maxH = 224;
+                bakeRadius = artRadius[s];
+            } else if (s == RN_IMG_ART_BG) {
+                cacheSize = 2;
+                maxW = 480;
+                maxH = 360;
+            } else if (s == RN_IMG_ART_SCR || s == RN_IMG_ART_SCR2) {
+                cacheSize = 2;
+                maxW = 256;
+                maxH = 192;
+                bakeRadius = artRadius[s];
+            } else {
+                // DISC / LOGO (keep alpha for discs/logos, downscale large assets)
+                cacheSize = 4;
+                maxW = 128;
+                maxH = 128;
+                use16Bit = 0;
+            }
+
+            // Pass "ART", 1 (prefix relative) just like themes.c so itemGetImage never receives NULL prefix
+            image_cache_t *c = cacheInitCache(theme->gameCacheCount, "ART", 1, rnArtSuffix(s), cacheSize);
+            if (c) {
+                c->maxWidth = maxW;
+                c->maxHeight = maxH;
+                c->use16Bit = use16Bit;
+                c->cornerRadius = bakeRadius;
+                td->artCaches[s] = c;
                 theme->gameCacheCount++;
+            }
         }
     }
 
@@ -744,11 +1164,30 @@ static void rnApplyStyleToDecl(Clay_ElementDeclaration *decl, const RNStyle *s, 
         decl->layout.childAlignment.x = (s->alignItems == RN_ALIGN_CENTER) ? CLAY_ALIGN_X_CENTER : (s->alignItems == RN_ALIGN_END ? CLAY_ALIGN_X_RIGHT : CLAY_ALIGN_X_LEFT);
     }
 
-    if (s->position == RN_POS_ABSOLUTE) {
+    if (s->position >= RN_POS_ABSOLUTE && s->position <= RN_POS_ABSOLUTE_BR) {
         decl->floating.attachTo = CLAY_ATTACH_TO_PARENT;
-        decl->floating.offset.x = s->left;
-        decl->floating.offset.y = s->top;
         decl->floating.zIndex = s->zIndex;
+        if (s->position == RN_POS_ABSOLUTE_TR) {
+            decl->floating.attachPoints.element = CLAY_ATTACH_POINT_RIGHT_TOP;
+            decl->floating.attachPoints.parent = CLAY_ATTACH_POINT_RIGHT_TOP;
+            decl->floating.offset.x = -s->right;
+            decl->floating.offset.y = s->top;
+        } else if (s->position == RN_POS_ABSOLUTE_BL) {
+            decl->floating.attachPoints.element = CLAY_ATTACH_POINT_LEFT_BOTTOM;
+            decl->floating.attachPoints.parent = CLAY_ATTACH_POINT_LEFT_BOTTOM;
+            decl->floating.offset.x = s->left;
+            decl->floating.offset.y = -s->bottom;
+        } else if (s->position == RN_POS_ABSOLUTE_BR) {
+            decl->floating.attachPoints.element = CLAY_ATTACH_POINT_RIGHT_BOTTOM;
+            decl->floating.attachPoints.parent = CLAY_ATTACH_POINT_RIGHT_BOTTOM;
+            decl->floating.offset.x = -s->right;
+            decl->floating.offset.y = -s->bottom;
+        } else {
+            decl->floating.attachPoints.element = CLAY_ATTACH_POINT_LEFT_TOP;
+            decl->floating.attachPoints.parent = CLAY_ATTACH_POINT_LEFT_TOP;
+            decl->floating.offset.x = s->left;
+            decl->floating.offset.y = s->top;
+        }
     }
 
     if (s->overflow == RN_OVERFLOW_HIDDEN) {
@@ -768,15 +1207,39 @@ static void rnApplyStyleToDecl(Clay_ElementDeclaration *decl, const RNStyle *s, 
     }
 }
 
-static const RNStyle *rnGetNodeStyle(RNThemeData *td, const RNNode *n, int isSelected)
+static const RNStyle *rnGetNodeStyle(RNThemeData *td, const RNNode *n, uint8_t state)
 {
     if (!td || !td->styles)
         return NULL;
-    if (isSelected && n->focusStyleIdx >= 0 && n->focusStyleIdx < (int16_t)td->header.styleCount)
-        return &td->styles[n->focusStyleIdx];
+    if (state == RN_STATE_FOCUS) {
+        if (n->focusStyleIdx >= 0 && n->focusStyleIdx < (int16_t)td->header.styleCount)
+            return &td->styles[n->focusStyleIdx];
+        if (n->activeStyleIdx >= 0 && n->activeStyleIdx < (int16_t)td->header.styleCount)
+            return &td->styles[n->activeStyleIdx];
+    } else if (state == RN_STATE_ACTIVE) {
+        if (n->activeStyleIdx >= 0 && n->activeStyleIdx < (int16_t)td->header.styleCount)
+            return &td->styles[n->activeStyleIdx];
+    } else if (state == RN_STATE_DISABLED) {
+        if (n->disabledStyleIdx >= 0 && n->disabledStyleIdx < (int16_t)td->header.styleCount)
+            return &td->styles[n->disabledStyleIdx];
+    }
     if (n->styleIdx >= 0 && n->styleIdx < (int16_t)td->header.styleCount)
         return &td->styles[n->styleIdx];
     return NULL;
+}
+
+static int rnIsDeviceRecognized(menu_list_t *m)
+{
+    if (!m || !m->item)
+        return 0;
+    item_list_t *list = (item_list_t *)m->item->userdata;
+    if (!list)
+        return 0;
+    if (list->enabled)
+        return 1;
+    if (list->itemGetCount && list->itemGetCount(list) > 0)
+        return 1;
+    return 0;
 }
 
 static void rnEmitNode(RNRenderCtx *ctx, int16_t nodeIdx);
@@ -798,7 +1261,8 @@ static void rnEmitNode(RNRenderCtx *ctx, int16_t nodeIdx)
         return;
 
     const RNNode *n = &ctx->theme->nodes[nodeIdx];
-    const RNStyle *st = rnGetNodeStyle(ctx->theme, n, ctx->isSelected);
+    const RNStyle *st = rnGetNodeStyle(ctx->theme, n, ctx->visualState);
+    int isFocusedVisual = (ctx->visualState == RN_STATE_FOCUS) ? 1 : 0;
     uint32_t instId = ctx->instanceCounter++;
 
     if (n->type == RN_TEXT) {
@@ -808,18 +1272,48 @@ static void rnEmitNode(RNRenderCtx *ctx, int16_t nodeIdx)
         uint8_t fnt = st ? st->fontFamily : 0;
         uint16_t lh = (st && st->lineHeight > 0) ? st->lineHeight : OPLUI_DEFAULT_LINE_HEIGHT;
         int wrap = (st && st->numberOfLines == 0);
+        Clay_TextAlignment tAlign = CLAY_TEXT_ALIGN_LEFT;
+        if (st && st->textAlign == 1)
+            tAlign = CLAY_TEXT_ALIGN_CENTER;
+        else if (st && st->textAlign == 2)
+            tAlign = CLAY_TEXT_ALIGN_RIGHT;
 
-        CLAY_TEXT(txt, CLAY_TEXT_CONFIG({
-            .textColor = rnColorToClay(col, op),
-            .fontId = fnt,
-            .lineHeight = lh,
-            .wrapMode = wrap ? CLAY_TEXT_WRAP_WORDS : CLAY_TEXT_WRAP_NONE,
-        }));
+        int needsBox = st && (st->backgroundColor.a > 0 ||
+                              st->borderColor.a > 0 ||
+                              st->paddingTop || st->paddingBottom || st->paddingLeft || st->paddingRight ||
+                              st->overflow == RN_OVERFLOW_HIDDEN ||
+                              st->widthUnit != RN_UNIT_AUTO ||
+                              st->heightUnit != RN_UNIT_AUTO);
+        if (needsBox) {
+            Clay_ElementDeclaration tdecl;
+            rnApplyStyleToDecl(&tdecl, st, ctx->focusAnimT, isFocusedVisual);
+            if (st->textAlign == 1)
+                tdecl.layout.childAlignment.x = CLAY_ALIGN_X_CENTER;
+            else if (st->textAlign == 2)
+                tdecl.layout.childAlignment.x = CLAY_ALIGN_X_RIGHT;
+            CLAY(CLAY_IDI("RNTextBox", instId), tdecl) {
+                CLAY_TEXT(txt, CLAY_TEXT_CONFIG({
+                    .textColor = rnColorToClay(col, op),
+                    .fontId = fnt,
+                    .lineHeight = lh,
+                    .wrapMode = wrap ? CLAY_TEXT_WRAP_WORDS : CLAY_TEXT_WRAP_NONE,
+                    .textAlignment = tAlign,
+                }));
+            }
+        } else {
+            CLAY_TEXT(txt, CLAY_TEXT_CONFIG({
+                .textColor = rnColorToClay(col, op),
+                .fontId = fnt,
+                .lineHeight = lh,
+                .wrapMode = wrap ? CLAY_TEXT_WRAP_WORDS : CLAY_TEXT_WRAP_NONE,
+                .textAlignment = tAlign,
+            }));
+        }
         return;
     }
 
     Clay_ElementDeclaration decl;
-    rnApplyStyleToDecl(&decl, st, ctx->focusAnimT, ctx->isSelected);
+    rnApplyStyleToDecl(&decl, st, ctx->focusAnimT, isFocusedVisual);
 
     if (n->type == RN_IMAGE) {
         GSTEXTURE *tex = rnResolveImageTexture(ctx, n->imageSource, n->imageIdx);
@@ -827,8 +1321,12 @@ static void rnEmitNode(RNRenderCtx *ctx, int16_t nodeIdx)
         if (cmd && tex && tex->Mem) {
             cmd->tex = tex;
             cmd->resizeMode = st ? st->resizeMode : RN_RESIZE_CONTAIN;
-            cmd->borderRadius = st ? st->borderRadius : 0;
-            cmd->borderRadiusPct = st ? st->borderRadiusPct : 0;
+            // If rounded corners were already baked into the cached texture on load, render as a single fast sprite
+            int bakedCorners = (ctx->theme && n->imageSource < RN_IMG_COUNT &&
+                                ctx->theme->artCaches[n->imageSource] &&
+                                ctx->theme->artCaches[n->imageSource]->cornerRadius > 0);
+            cmd->borderRadius = (st && !bakedCorners) ? st->borderRadius : 0;
+            cmd->borderRadiusPct = (st && !bakedCorners) ? st->borderRadiusPct : 0;
             if (st && st->tintColor.a > 0) {
                 cmd->tint = rnColorToGS(st->tintColor);
             } else {
@@ -844,34 +1342,100 @@ static void rnEmitNode(RNRenderCtx *ctx, int16_t nodeIdx)
     ctx->depth++;
 
     if (n->type == RN_FLATLIST) {
+        if (n->dataSource == RN_DATA_DEVICES) {
+            // Dynamic OPL device tabs list: each child TouchableOpacity registers as its own focusable tab
+            menu_list_t *head = ctx->selectedMenu ? ctx->selectedMenu : ctx->menu;
+            while (head && head->prev)
+                head = head->prev;
+
+            menu_list_t *savedMenu = ctx->menu;
+            uint8_t savedState = ctx->visualState;
+            uint8_t savedInDev = ctx->inDeviceList;
+            uint8_t savedDevFlags = ctx->deviceListFlags;
+            int savedDevSlot = ctx->deviceSlot;
+
+            decl.layout.layoutDirection = n->horizontal ? CLAY_LEFT_TO_RIGHT : CLAY_TOP_TO_BOTTOM;
+            CLAY(CLAY_IDI("RNDevList", instId), decl) {
+                int slot = 0;
+                int maxWin = (n->windowSize > 0) ? n->windowSize : 16;
+                for (menu_list_t *m = head; m && slot < maxWin; m = m->next) {
+                    if (!m->item)
+                        continue;
+                    int isVisible = m->item->visible ? 1 : 0;
+                    int isRecognized = rnIsDeviceRecognized(m);
+                    if ((n->focusFlags & RN_FLAG_HIDE_DISABLED) && !isVisible)
+                        continue;
+                    if ((n->focusFlags & RN_FLAG_HIDE_UNRECOGNIZED) && !isRecognized)
+                        continue;
+
+                    ctx->menu = m;
+                    ctx->inDeviceList = 1;
+                    ctx->deviceListFlags = n->focusFlags;
+                    ctx->deviceSlot = slot;
+                    if (m == ctx->selectedMenu)
+                        ctx->visualState = RN_STATE_ACTIVE;
+                    else if (!isVisible || !isRecognized)
+                        ctx->visualState = RN_STATE_DISABLED;
+                    else
+                        ctx->visualState = RN_STATE_NORMAL;
+
+                    rnEmitChildren(ctx, n->firstChild);
+                    slot++;
+                }
+            }
+
+            ctx->menu = savedMenu;
+            ctx->visualState = savedState;
+            ctx->inDeviceList = savedInDev;
+            ctx->deviceListFlags = savedDevFlags;
+            ctx->deviceSlot = savedDevSlot;
+            ctx->depth--;
+            return;
+        }
+
         int cols = (n->numColumns > 1) ? n->numColumns : 1;
         int win = (n->windowSize > 0) ? n->windowSize : (n->horizontal ? 7 : 15);
-        if (gTheme && gTheme->itemsList && gTheme->itemsList->extended)
+        menu_list_t *listMenu = opluiResolveFlatListMenu(ctx->menu, n->dataSource);
+        int isListFocused = ((int32_t)nodeIdx == opluiFocusedNode);
+        const RNStyle *flSt = rnGetNodeStyle(ctx->theme, n, isListFocused ? RN_STATE_FOCUS : RN_STATE_NORMAL);
+        rnApplyStyleToDecl(&decl, flSt, ctx->focusAnimT, isListFocused);
+
+        if (isListFocused && gTheme && gTheme->itemsList && gTheme->itemsList->extended)
             ((items_list_t *)gTheme->itemsList->extended)->displayedItems = win;
 
+        menu_item_t *listMenuItem = (listMenu && listMenu->item) ? listMenu->item : ctx->menu->item;
         submenu_list_t *it = n->horizontal
-                                 ? (ctx->menu->item->current ? ctx->menu->item->current : ctx->menu->item->submenu)
-                                 : (ctx->menu->item->pagestart ? ctx->menu->item->pagestart : ctx->menu->item->submenu);
+                                 ? (listMenuItem->current ? listMenuItem->current : listMenuItem->submenu)
+                                 : (listMenuItem->pagestart ? listMenuItem->pagestart : listMenuItem->submenu);
 
+        menu_list_t *savedMenu = ctx->menu;
         submenu_list_t *savedItem = ctx->item;
-        int savedSel = ctx->isSelected;
+        uint8_t savedState = ctx->visualState;
+        uint8_t savedInFL = ctx->inFlatList;
+        ctx->menu = listMenu ? listMenu : savedMenu;
+        ctx->inFlatList = 1;
 
         if (cols > 1 && !n->horizontal) {
+            Clay_ElementId gridId = CLAY_IDI("RNFlatGrid", instId);
+            rnRegisterFocusable(nodeIdx, gridId, n);
             decl.layout.layoutDirection = CLAY_TOP_TO_BOTTOM;
-            CLAY(CLAY_IDI("RNFlatGrid", instId), decl) {
+            CLAY(gridId, decl) {
                 int count = 0;
                 int rowIdx = 0;
                 while (it && count < win) {
                     CLAY(CLAY_IDI("RNGridRow", instId * 32u + (uint32_t)rowIdx), {
                         .layout = {
                             .sizing = {CLAY_SIZING_GROW(0), CLAY_SIZING_FIT(0)},
-                            .childGap = st ? st->gap : 8,
+                            .childGap = flSt ? flSt->gap : 8,
                             .layoutDirection = CLAY_LEFT_TO_RIGHT,
                         },
                     }) {
                         for (int c = 0; c < cols && it && count < win; c++) {
                             ctx->item = it;
-                            ctx->isSelected = (it == ctx->menu->item->current) && !opluiTabsFocused;
+                            if (it == listMenuItem->current)
+                                ctx->visualState = isListFocused ? RN_STATE_FOCUS : RN_STATE_ACTIVE;
+                            else
+                                ctx->visualState = RN_STATE_NORMAL;
                             rnEmitChildren(ctx, n->firstChild);
                             it = it->next;
                             count++;
@@ -881,12 +1445,17 @@ static void rnEmitNode(RNRenderCtx *ctx, int16_t nodeIdx)
                 }
             }
         } else {
+            Clay_ElementId listId = CLAY_IDI("RNFlatList", instId);
+            rnRegisterFocusable(nodeIdx, listId, n);
             decl.layout.layoutDirection = n->horizontal ? CLAY_LEFT_TO_RIGHT : CLAY_TOP_TO_BOTTOM;
-            CLAY(CLAY_IDI("RNFlatList", instId), decl) {
+            CLAY(listId, decl) {
                 int count = 0;
                 while (it && count < win) {
                     ctx->item = it;
-                    ctx->isSelected = (it == ctx->menu->item->current) && !opluiTabsFocused;
+                    if (it == listMenuItem->current)
+                        ctx->visualState = isListFocused ? RN_STATE_FOCUS : RN_STATE_ACTIVE;
+                    else
+                        ctx->visualState = RN_STATE_NORMAL;
                     rnEmitChildren(ctx, n->firstChild);
                     it = it->next;
                     count++;
@@ -900,11 +1469,48 @@ static void rnEmitNode(RNRenderCtx *ctx, int16_t nodeIdx)
             rnResolveImageTexture(ctx, RN_IMG_ART_COVER, -1);
         }
 
+        ctx->menu = savedMenu;
         ctx->item = savedItem;
-        ctx->isSelected = savedSel;
+        ctx->visualState = savedState;
+        ctx->inFlatList = savedInFL;
+    } else if (n->type == RN_TOUCHABLE_OPACITY) {
+        Clay_ElementId touchId = CLAY_IDI("RNTouch", instId);
+        uint8_t savedState = ctx->visualState;
+        uint8_t myState = ctx->visualState;
+
+        if (ctx->inDeviceList) {
+            int32_t tabFocusId = 10000 + (int32_t)nodeIdx * 16 + ctx->deviceSlot;
+            uint8_t act = (n->action != RN_ACTION_NONE) ? n->action : RN_ACTION_SELECT_DEVICE;
+            uint8_t extra = RN_FLAG_FOCUSABLE | (ctx->deviceListFlags & RN_FLAG_AUTO_SELECT);
+            rnRegisterFocusableEx(tabFocusId, nodeIdx, touchId, n, extra, act, ctx->menu);
+            if (tabFocusId == opluiFocusedNode)
+                myState = RN_STATE_FOCUS;
+        } else if (!ctx->inFlatList) {
+            menu_list_t *bound = NULL;
+            myState = RN_STATE_NORMAL;
+            if (n->action == RN_ACTION_SELECT_DEVICE && n->dataSource != RN_DATA_CURRENT_MENU) {
+                bound = opluiResolveFlatListMenu(ctx->selectedMenu ? ctx->selectedMenu : ctx->menu, n->dataSource);
+                if (bound == ctx->selectedMenu)
+                    myState = RN_STATE_ACTIVE;
+                else if (!bound || !bound->item || !bound->item->visible || !rnIsDeviceRecognized(bound))
+                    myState = RN_STATE_DISABLED;
+            }
+            rnRegisterFocusableEx((int32_t)nodeIdx, nodeIdx, touchId, n, RN_FLAG_FOCUSABLE, RN_ACTION_NONE, bound);
+            if ((int32_t)nodeIdx == opluiFocusedNode)
+                myState = RN_STATE_FOCUS;
+        }
+
+        const RNStyle *tst = rnGetNodeStyle(ctx->theme, n, myState);
+        rnApplyStyleToDecl(&decl, tst, ctx->focusAnimT, (myState == RN_STATE_FOCUS) ? 1 : 0);
+        ctx->visualState = myState;
+        CLAY(touchId, decl) {
+            rnEmitChildren(ctx, n->firstChild);
+        }
+        ctx->visualState = savedState;
     } else {
-        // RN_VIEW
-        CLAY(CLAY_IDI("RNView", instId), decl) {
+        // RN_VIEW: pure layout/visual container (never focusable; inherits parent visual state)
+        Clay_ElementId viewId = CLAY_IDI("RNView", instId);
+        CLAY(viewId, decl) {
             rnEmitChildren(ctx, n->firstChild);
         }
     }
@@ -919,10 +1525,11 @@ static void rnExecuteRenderCommands(Clay_RenderCommandArray commands)
     for (int32_t i = 0; i < commands.length; i++) {
         Clay_RenderCommand *cmd = Clay_RenderCommandArray_Get(&commands, i);
         Clay_BoundingBox box = cmd->boundingBox;
-        int x = (int)box.x;
-        int y = (int)box.y;
-        int w = (int)box.width;
-        int h = (int)box.height;
+        int x = rnLogicalToRmX(box.x);
+        int x2 = rnLogicalToRmX(box.x + box.width);
+        int w = x2 - x;
+        int y = (int)(box.y + 0.5f);
+        int h = (int)(box.height + 0.5f);
 
         switch (cmd->commandType) {
             case CLAY_RENDER_COMMAND_TYPE_RECTANGLE: {
@@ -941,7 +1548,9 @@ static void rnExecuteRenderCommands(Clay_RenderCommandArray commands)
                 Clay_BorderRenderData *b = &cmd->renderData.border;
                 if (b->color.a > 0.0f) {
                     u64 col = rnClayColorToGS(b->color);
-                    rmDrawBorderRect(x, y, w, h, b->width.left, b->width.right, b->width.top, b->width.bottom, col);
+                    int bL = (b->width.left > 0) ? ((rnLogicalToRmX((float)b->width.left) > 0) ? rnLogicalToRmX((float)b->width.left) : 1) : 0;
+                    int bR = (b->width.right > 0) ? ((rnLogicalToRmX((float)b->width.right) > 0) ? rnLogicalToRmX((float)b->width.right) : 1) : 0;
+                    rmDrawBorderRect(x, y, w, h, bL, bR, b->width.top, b->width.bottom, col);
                 }
                 break;
             }
@@ -963,7 +1572,7 @@ static void rnExecuteRenderCommands(Clay_RenderCommandArray commands)
             }
             case CLAY_RENDER_COMMAND_TYPE_CUSTOM: {
                 RNImageDrawCmd *img = (RNImageDrawCmd *)cmd->renderData.custom.customData;
-                rnDrawImageInBox(img, x, y, w, h);
+                rnDrawImageInBox(img, box.x, box.y, box.width, box.height);
                 break;
             }
             case CLAY_RENDER_COMMAND_TYPE_SCISSOR_START: {
@@ -992,9 +1601,9 @@ void opluiRenderScreen(int screenType, menu_list_t *selectedMenu, config_set_t *
     if (rootIdx < 0 || rootIdx >= (int16_t)td->header.nodeCount)
         return;
 
-    int screenW = 640;
-    int screenH = 480;
-    rmGetScreenExtents(&screenW, &screenH);
+    int logicalW = 640;
+    int logicalH = 480;
+    rnGetLogicalExtents(&logicalW, &logicalH);
 
     int curId = selectedMenu->item->current ? selectedMenu->item->current->item.id : -1;
     if (curId != opluiLastSelectedId) {
@@ -1014,18 +1623,24 @@ void opluiRenderScreen(int screenType, menu_list_t *selectedMenu, config_set_t *
 
     opluiStrPoolNext = 0;
     opluiImgCmdNext = 0;
+    opluiFocusableCount = 0;
+    if (opluiFocusScreenType != screenType) {
+        opluiFocusScreenType = screenType;
+        opluiFocusedNode = -1;
+    }
 
     Clay_SetCurrentContext(opluiContext);
-    Clay_SetLayoutDimensions((Clay_Dimensions){(float)screenW, (float)screenH});
+    Clay_SetLayoutDimensions((Clay_Dimensions){(float)logicalW, (float)logicalH});
     Clay_BeginLayout();
 
     RNRenderCtx ctx;
     memset(&ctx, 0, sizeof(ctx));
     ctx.theme = td;
     ctx.menu = selectedMenu;
+    ctx.selectedMenu = selectedMenu;
     ctx.item = selectedMenu->item->current;
     ctx.itemConfig = itemConfig;
-    ctx.isSelected = 0;
+    ctx.visualState = RN_STATE_NORMAL;
     ctx.depth = 0;
     ctx.instanceCounter = 1;
     ctx.focusAnimT = rnEaseOut(opluiFocusAnim);
@@ -1033,6 +1648,7 @@ void opluiRenderScreen(int screenType, menu_list_t *selectedMenu, config_set_t *
     rnEmitNode(&ctx, rootIdx);
 
     Clay_RenderCommandArray commands = Clay_EndLayout(dt);
+    rnFinalizeFocusBounds();
     rnExecuteRenderCommands(commands);
 }
 
@@ -1072,6 +1688,9 @@ void opluiRenderDefaultMain(menu_list_t *selectedMenu, config_set_t *itemConfig)
     int screenW = 640;
     int screenH = 480;
     rmGetScreenExtents(&screenW, &screenH);
+    int logicalW = 640;
+    int logicalH = 480;
+    rnGetLogicalExtents(&logicalW, &logicalH);
 
     // Classic OPL background (respects gEnableArt for dynamic game BG)
     GSTEXTURE *bgTex = NULL;
@@ -1091,6 +1710,7 @@ void opluiRenderDefaultMain(menu_list_t *selectedMenu, config_set_t *itemConfig)
 
     opluiStrPoolNext = 0;
     opluiImgCmdNext = 0;
+    opluiFocusableCount = 0;
 
     menu_item_t *menuItem = selectedMenu->item;
     item_list_t *support = (item_list_t *)menuItem->userdata;
@@ -1127,13 +1747,13 @@ void opluiRenderDefaultMain(menu_list_t *selectedMenu, config_set_t *itemConfig)
         ((items_list_t *)gTheme->itemsList->extended)->displayedItems = visibleRows;
 
     Clay_SetCurrentContext(opluiContext);
-    Clay_SetLayoutDimensions((Clay_Dimensions){(float)screenW, (float)screenH});
+    Clay_SetLayoutDimensions((Clay_Dimensions){(float)logicalW, (float)logicalH});
     Clay_BeginLayout();
 
     // <View style={styles.screen}>
     CLAY(CLAY_ID("Screen"), {
         .layout = {
-            .sizing = {CLAY_SIZING_FIXED((float)screenW), CLAY_SIZING_FIXED((float)screenH)},
+            .sizing = {CLAY_SIZING_FIXED((float)logicalW), CLAY_SIZING_FIXED((float)logicalH)},
             .padding = {36, 12, 34, 12},
             .childGap = 6,
             .layoutDirection = CLAY_TOP_TO_BOTTOM,
@@ -1214,14 +1834,13 @@ void opluiRenderDefaultMain(menu_list_t *selectedMenu, config_set_t *itemConfig)
                                 discCmd->overlay = NULL;
                                 discCmd->tint = gDefaultCol;
                                 discCmd->resizeMode = RN_RESIZE_CONTAIN;
-                                int ovW = (coverOverlay && coverOverlay->source.Width > 0) ? coverOverlay->source.Width : 256;
-                                float discOffsetX = 90.0f - (float)rmWideScale(ovW) * 0.5f;
+                                // In logical square-pixel space, case.png is always 256px wide centered in 180px CoverWrap (left edge = -38)
                                 CLAY(CLAY_ID("DefDisc"), {
                                     .layout = {.sizing = {CLAY_SIZING_FIXED(76.0f), CLAY_SIZING_FIXED(76.0f)}},
                                     .floating = {
                                         .attachTo = CLAY_ATTACH_TO_PARENT,
                                         .attachPoints = {.element = CLAY_ATTACH_POINT_CENTER_CENTER, .parent = CLAY_ATTACH_POINT_LEFT_BOTTOM},
-                                        .offset = {discOffsetX, -12.0f},
+                                        .offset = {-38.0f, -12.0f},
                                         .zIndex = 5,
                                     },
                                     .custom = {.customData = discCmd},
@@ -1379,6 +1998,9 @@ void opluiRenderDefaultInfo(menu_list_t *selectedMenu, config_set_t *itemConfig)
     int screenW = 640;
     int screenH = 480;
     rmGetScreenExtents(&screenW, &screenH);
+    int logicalW = 640;
+    int logicalH = 480;
+    rnGetLogicalExtents(&logicalW, &logicalH);
 
     submenu_list_t *cur = selectedMenu->item->current;
 
@@ -1435,13 +2057,13 @@ void opluiRenderDefaultInfo(menu_list_t *selectedMenu, config_set_t *itemConfig)
     RNColor colText = rnGStoColor(gTheme->textColor);
 
     Clay_SetCurrentContext(opluiContext);
-    Clay_SetLayoutDimensions((Clay_Dimensions){(float)screenW, (float)screenH});
+    Clay_SetLayoutDimensions((Clay_Dimensions){(float)logicalW, (float)logicalH});
     Clay_BeginLayout();
 
     // <View style={styles.infoScreen}>
     CLAY(CLAY_ID("InfoScreen"), {
         .layout = {
-            .sizing = {CLAY_SIZING_FIXED((float)screenW), CLAY_SIZING_FIXED((float)screenH)},
+            .sizing = {CLAY_SIZING_FIXED((float)logicalW), CLAY_SIZING_FIXED((float)logicalH)},
             .padding = {33, 33, 28, 12},
             .childGap = 6,
             .layoutDirection = CLAY_TOP_TO_BOTTOM,

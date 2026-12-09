@@ -1354,40 +1354,56 @@ static void thmLoad(const char *themePath)
     if (themePath)
         thmLoadFonts(themeConfig, themePath, newT);
 
+    // Check for OPL-UI declarative theme (theme.oplui) first to avoid loading duplicate legacy elements & art caches
+    int hasOplui = themePath ? opluiLoadTheme(themePath, newT) : 0;
+
     int i = 1, j;
-    snprintf(path, sizeof(path), "main0");
-    while (addGUIElem(themePath, themeConfig, newT, &newT->mainElems, NULL, path))
-        snprintf(path, sizeof(path), "main%d", i++);
+    if (!hasOplui) {
+        snprintf(path, sizeof(path), "main0");
+        while (addGUIElem(themePath, themeConfig, newT, &newT->mainElems, NULL, path))
+            snprintf(path, sizeof(path), "main%d", i++);
 
-    for (j = 0; j < i; j++) {
-        snprintf(path, sizeof(path), "appsMain%d", j);
+        for (j = 0; j < i; j++) {
+            snprintf(path, sizeof(path), "appsMain%d", j);
 
-        if (addGUIElem(themePath, themeConfig, newT, &newT->appsMainElems, NULL, path))
-            continue;
-        else {
-            snprintf(path, sizeof(path), "main%d", j);
-            addGUIElem(themePath, themeConfig, newT, &newT->appsMainElems, NULL, path);
+            if (addGUIElem(themePath, themeConfig, newT, &newT->appsMainElems, NULL, path))
+                continue;
+            else {
+                snprintf(path, sizeof(path), "main%d", j);
+                addGUIElem(themePath, themeConfig, newT, &newT->appsMainElems, NULL, path);
+            }
         }
-    }
 
-    i = 1;
-    snprintf(path, sizeof(path), "info0");
-    while (addGUIElem(themePath, themeConfig, newT, &newT->infoElems, NULL, path))
-        snprintf(path, sizeof(path), "info%d", i++);
+        i = 1;
+        snprintf(path, sizeof(path), "info0");
+        while (addGUIElem(themePath, themeConfig, newT, &newT->infoElems, NULL, path))
+            snprintf(path, sizeof(path), "info%d", i++);
 
-    for (j = 0; j < i; j++) {
-        snprintf(path, sizeof(path), "appsInfo%d", j);
+        for (j = 0; j < i; j++) {
+            snprintf(path, sizeof(path), "appsInfo%d", j);
 
-        if (addGUIElem(themePath, themeConfig, newT, &newT->appsInfoElems, NULL, path))
-            continue;
-        else {
-            snprintf(path, sizeof(path), "info%d", j);
-            addGUIElem(themePath, themeConfig, newT, &newT->appsInfoElems, NULL, path);
+            if (addGUIElem(themePath, themeConfig, newT, &newT->appsInfoElems, NULL, path))
+                continue;
+            else {
+                snprintf(path, sizeof(path), "info%d", j);
+                addGUIElem(themePath, themeConfig, newT, &newT->appsInfoElems, NULL, path);
+            }
         }
-    }
 
-    if (themePath)
-        validateGUIElems(themePath, themeConfig, newT);
+        if (themePath)
+            validateGUIElems(themePath, themeConfig, newT);
+    } else {
+        // Minimal lightweight itemsList metadata required by menusys pagination (zero legacy textures/caches)
+        theme_element_t *gl = initBasic(themePath, themeConfig, newT, "il", ELEM_TYPE_ITEMS_LIST, 0, 0, ALIGN_NONE, 400, 306, SCALING_NONE, newT->textColor, newT->fonts[0]);
+        initItemsList(themePath, themeConfig, newT, gl, "il", NULL);
+        newT->mainElems.first = newT->mainElems.last = gl;
+        newT->gamesItemsList = gl;
+
+        theme_element_t *al = initBasic(themePath, themeConfig, newT, "ail", ELEM_TYPE_ITEMS_LIST, 0, 0, ALIGN_NONE, 400, 306, SCALING_NONE, newT->textColor, newT->fonts[0]);
+        initItemsList(themePath, themeConfig, newT, al, "ail", NULL);
+        newT->appsMainElems.first = newT->appsMainElems.last = al;
+        newT->appsItemsList = al;
+    }
 
     newT->itemsList = newT->gamesItemsList;
 
@@ -1429,10 +1445,6 @@ static void thmLoad(const char *themePath)
     if (!themePath)
         for (i = ELF_FORMAT; i <= VMODE_PAL; i++)
             thmLoadResource(&newT->textures[i], i, NULL, GS_PSM_CT32, 1);
-
-    // Load optional OPL-UI declarative theme (theme.oplui) if present in theme directory
-    if (themePath)
-        opluiLoadTheme(themePath, newT);
 
     gTheme = newT;
     thmFree(curT);

@@ -6,7 +6,7 @@
 #include "include/themes.h"
 
 #define OPLUI_MAGIC   0x4E52504Fu /* "OPRN" (OPL React Native) */
-#define OPLUI_VERSION 1u
+#define OPLUI_VERSION 3u
 
 #define OPLUI_SCREEN_MAIN      0
 #define OPLUI_SCREEN_INFO      1
@@ -17,12 +17,52 @@
 #define OPLUI_NAV_HORIZONTAL 1
 #define OPLUI_NAV_GRID       2
 
+// Focus direction constants
+#define OPLUI_DIR_UP    0
+#define OPLUI_DIR_DOWN  1
+#define OPLUI_DIR_LEFT  2
+#define OPLUI_DIR_RIGHT 3
+
+// Node focus flags (bitmask in RNNode.focusFlags)
+#define RN_FLAG_FOCUSABLE         (1u << 0) // Node can receive directional focus
+#define RN_FLAG_INITIAL_FOCUS     (1u << 1) // Preferred initial focus (hasTVPreferredFocus)
+#define RN_FLAG_HORIZONTAL_MENU   (1u << 2) // Horizontal strip: Left/Right cycle internally, Up/Down escape
+#define RN_FLAG_AUTO_SELECT       (1u << 3) // Device tabs: switch active device immediately on focus
+#define RN_FLAG_HIDE_DISABLED     (1u << 4) // RN_DATA_DEVICES: omit devices disabled in OPL settings
+#define RN_FLAG_HIDE_UNRECOGNIZED (1u << 5) // RN_DATA_DEVICES: omit devices not yet initialized / 0 items
+
+// Node confirm actions (RNNode.action)
+typedef enum {
+    RN_ACTION_NONE = 0,
+    RN_ACTION_RUN_GAME,
+    RN_ACTION_OPEN_INFO,
+    RN_ACTION_OPEN_OPTIONS,
+    RN_ACTION_OPEN_MENU,
+    RN_ACTION_REFRESH,
+    RN_ACTION_DEVICE_PREV,
+    RN_ACTION_DEVICE_NEXT,
+    RN_ACTION_DEVICE_TABS,
+    RN_ACTION_SELECT_DEVICE, // Select device matching node's dataSource (or bound tab menu)
+    RN_ACTION_FOCUS_NODE,    // Move focus to node's focusTargetNode
+} RNNodeAction;
+
+// FlatList / device data sources (RNNode.dataSource)
+typedef enum {
+    RN_DATA_CURRENT_MENU = 0,
+    RN_DATA_BDM,
+    RN_DATA_ETH,
+    RN_DATA_HDD,
+    RN_DATA_APPS,
+    RN_DATA_DEVICES, // Dynamic list of OPL devices/tabs (filtered by HIDE_DISABLED / HIDE_UNRECOGNIZED)
+} RNDataSource;
+
 // Core React Native components
 typedef enum {
-    RN_VIEW = 0,
-    RN_TEXT,
-    RN_IMAGE,
-    RN_FLATLIST,
+    RN_VIEW = 0,          // Pure layout container (never focusable)
+    RN_TEXT,              // Text (supports bg, border, padding, overflow, textAlign)
+    RN_IMAGE,             // Image (wrap in TouchableOpacity to make interactive)
+    RN_FLATLIST,          // Virtualized list/grid/carousel of games or device tabs
+    RN_TOUCHABLE_OPACITY, // Interactive focusable/pressable component (4 visual states)
 } RNComponentType;
 
 // StyleSheet sizing units
@@ -46,7 +86,10 @@ typedef enum {
 
 typedef enum {
     RN_POS_RELATIVE = 0,
-    RN_POS_ABSOLUTE = 1,
+    RN_POS_ABSOLUTE = 1,    // Anchored to parent top-left (uses top, left)
+    RN_POS_ABSOLUTE_TR = 2, // Anchored to parent top-right (uses top, right)
+    RN_POS_ABSOLUTE_BL = 3, // Anchored to parent bottom-left (uses bottom, left)
+    RN_POS_ABSOLUTE_BR = 4, // Anchored to parent bottom-right (uses bottom, right)
 } RNPosition;
 
 typedef enum {
@@ -186,22 +229,35 @@ typedef struct __attribute__((packed))
 
 typedef struct __attribute__((packed))
 {
-    uint8_t type;        // RNComponentType (View / Text / Image / FlatList)
+    uint8_t type;        // RNComponentType (View / Text / Image / FlatList / TouchableOpacity)
     uint8_t textSource;  // RNTextSource
     uint8_t imageSource; // RNImageSource
     uint8_t horizontal;  // FlatList horizontal prop (0 = vertical, 1 = horizontal)
 
-    int16_t styleIdx;      // Index into StyleSheet table (-1 = default)
-    int16_t focusStyleIdx; // Optional StyleSheet index when item is focused (-1 = none)
-    int16_t imageIdx;      // Theme image index or fallback (-1 = none)
-    int16_t numColumns;    // FlatList numColumns (default 1)
+    int16_t styleIdx;       // Normal StyleSheet index (-1 = default)
+    int16_t focusStyleIdx;  // Focused StyleSheet index (-1 = fallback)
+    int16_t imageIdx;       // Theme image index or fallback (-1 = none)
+    int16_t numColumns;     // FlatList numColumns (default 1)
 
-    int16_t windowSize;  // FlatList visible items count
-    int16_t firstChild;  // Tree child index (-1 = none)
-    int16_t nextSibling; // Tree sibling index (-1 = none)
-    uint16_t nodePad;
+    int16_t windowSize;     // FlatList visible items count
+    int16_t firstChild;     // Tree child index (-1 = none)
+    int16_t nextSibling;    // Tree sibling index (-1 = none)
+    int16_t activeStyleIdx; // Active-without-focus StyleSheet index (-1 = none)
 
     uint32_t textOffset; // Static text or attribute key offset in string table
+
+    // Declarative focus, actions & multi-state styling (v3)
+    uint8_t focusFlags;    // RNFocusFlags bitmask
+    uint8_t action;        // RNNodeAction triggered on confirm button
+    uint8_t dataSource;    // RNDataSource for RN_FLATLIST / RN_ACTION_SELECT_DEVICE
+    uint8_t activeOpacity; // TouchableOpacity activeOpacity (0 or 255 = no fade, 1..254 = press fade)
+
+    int16_t nextFocusUp;      // Explicit target node index (-1 = auto spatial nav)
+    int16_t nextFocusDown;    // Explicit target node index (-1 = auto spatial nav)
+    int16_t nextFocusLeft;    // Explicit target node index (-1 = auto spatial nav)
+    int16_t nextFocusRight;   // Explicit target node index (-1 = auto spatial nav)
+    int16_t disabledStyleIdx; // Disabled / unrecognized StyleSheet index (-1 = fallback)
+    int16_t focusTargetNode;  // Target node for RN_ACTION_FOCUS_NODE (-1 = none)
 } RNNode;
 
 /** Initializes the React Native StyleSheet UI runtime */
@@ -231,10 +287,19 @@ void opluiRenderDefaultMain(menu_list_t *selectedMenu, config_set_t *itemConfig)
 /** Renders the default OPL info screen (faithful to classic OPL) using View, Text, Image + StyleSheet */
 void opluiRenderDefaultInfo(menu_list_t *selectedMenu, config_set_t *itemConfig);
 
-/** Navigation mode configured by active OPL-UI theme */
+/** Navigation & generic focus manager API */
 int opluiGetNavMode(void);
 int opluiGetGridColumns(void);
 int opluiIsTabsFocused(void);
 void opluiSetTabsFocused(int focused);
+int opluiHasFocusables(void);
+int opluiGetFocusedNode(void);
+void opluiSetFocusedNode(int16_t nodeIdx);
+void opluiResetFocus(void);
+int opluiGetFocusedInfo(uint8_t *outType, uint8_t *outFlags, uint8_t *outAction, uint8_t *outHorizontal, int16_t *outCols, uint8_t *outDataSource);
+menu_list_t *opluiGetFocusedDeviceMenu(void);
+int16_t opluiGetFocusedTargetNode(void);
+int opluiMoveFocus(int dir);
+menu_list_t *opluiResolveFlatListMenu(menu_list_t *selectedMenu, uint8_t dataSource);
 
 #endif

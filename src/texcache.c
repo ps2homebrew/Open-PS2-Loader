@@ -5,6 +5,9 @@
 #include "include/gui.h"
 #include "include/util.h"
 #include "include/renderman.h"
+#include <kernel.h>
+#include <math.h>
+#include <malloc.h>
 
 typedef struct
 {
@@ -15,6 +18,246 @@ typedef struct
     int cacheUID;
     char *value;
 } load_image_request_t;
+
+/// Converts CT24 or T8+Clut textures to CT32 in place. Returns 1 if texture is CT32 on exit.
+static int texEnsureCT32(GSTEXTURE *texture)
+{
+    if (!texture || !texture->Mem)
+        return 0;
+    if (texture->PSM == GS_PSM_CT32)
+        return 1;
+
+    int w = texture->Width;
+    int h = texture->Height;
+    size_t newSize = gsKit_texture_size_ee(w, h, GS_PSM_CT32);
+    unsigned char *dst = (unsigned char *)memalign(128, newSize);
+    if (!dst)
+        return 0;
+
+    int count = w * h;
+    if (texture->PSM == GS_PSM_CT24) {
+        unsigned char *src = (unsigned char *)texture->Mem;
+        int i;
+        for (i = 0; i < count; i++) {
+            dst[4 * i + 0] = src[3 * i + 0];
+            dst[4 * i + 1] = src[3 * i + 1];
+            dst[4 * i + 2] = src[3 * i + 2];
+            dst[4 * i + 3] = 0x80;
+        }
+    } else if (texture->PSM == GS_PSM_T8 && texture->Clut) {
+        unsigned char *src = (unsigned char *)texture->Mem;
+        unsigned char *clut = (unsigned char *)texture->Clut;
+        int i;
+        for (i = 0; i < count; i++) {
+            int idx = src[i];
+            if ((idx & 0x18) == 8)
+                idx += 8;
+            else if ((idx & 0x18) == 16)
+                idx -= 8;
+            dst[4 * i + 0] = clut[4 * idx + 0];
+            dst[4 * i + 1] = clut[4 * idx + 1];
+            dst[4 * i + 2] = clut[4 * idx + 2];
+            dst[4 * i + 3] = clut[4 * idx + 3];
+        }
+    } else {
+        free(dst);
+        return 0;
+    }
+
+    if (texture->Vram)
+        rmUnloadTexture(texture);
+    free(texture->Mem);
+    if (texture->Clut) {
+        free(texture->Clut);
+        texture->Clut = NULL;
+        texture->VramClut = 0;
+    }
+    texture->Mem = (u32 *)dst;
+    texture->PSM = GS_PSM_CT32;
+    return 1;
+}
+
+/// Bilinear downscale of a CT32 texture to fit within (maxW, maxH). Never upscales.
+static void texDownscaleCT32(GSTEXTURE *texture, int maxW, int maxH)
+{
+    int sw = texture->Width;
+    int sh = texture->Height;
+    if (maxW <= 0 || maxH <= 0 || (sw <= maxW && sh <= maxH))
+        return;
+
+    int dw = sw;
+    int dh = sh;
+    if (dw * maxH > maxW * dh) {
+        dw = maxW;
+        dh = (sh * maxW) / sw;
+    } else {
+        dh = maxH;
+        dw = (sw * maxH) / sh;
+    }
+    // Keep dimensions >= 4 and even for clean GS page alignment
+    dw &= ~1;
+    dh &= ~1;
+    if (dw < 4)
+        dw = 4;
+    if (dh < 4)
+        dh = 4;
+    if (dw >= sw && dh >= sh)
+        return;
+
+    size_t dstSize = gsKit_texture_size_ee(dw, dh, GS_PSM_CT32);
+    unsigned char *dst = (unsigned char *)memalign(128, dstSize);
+    if (!dst)
+        return;
+
+    unsigned char *src = (unsigned char *)texture->Mem;
+    int y, x;
+    for (y = 0; y < dh; y++) {
+        int sy_fp = (y * (sh - 1) * 256) / (dh - 1);
+        int sy0 = sy_fp >> 8;
+        int sy1 = (sy0 + 1 < sh) ? sy0 + 1 : sy0;
+        int fy = sy_fp & 255;
+        int iy = 256 - fy;
+
+        for (x = 0; x < dw; x++) {
+            int sx_fp = (x * (sw - 1) * 256) / (dw - 1);
+            int sx0 = sx_fp >> 8;
+            int sx1 = (sx0 + 1 < sw) ? sx0 + 1 : sx0;
+            int fx = sx_fp & 255;
+            int ix = 256 - fx;
+
+            unsigned char *p00 = src + (sy0 * sw + sx0) * 4;
+            unsigned char *p10 = src + (sy0 * sw + sx1) * 4;
+            unsigned char *p01 = src + (sy1 * sw + sx0) * 4;
+            unsigned char *p11 = src + (sy1 * sw + sx1) * 4;
+
+            int w00 = ix * iy;
+            int w10 = fx * iy;
+            int w01 = ix * fy;
+            int w11 = fx * fy;
+
+            unsigned char *out = dst + (y * dw + x) * 4;
+            int ch;
+            for (ch = 0; ch < 4; ch++)
+                out[ch] = (unsigned char)((p00[ch] * w00 + p10[ch] * w10 + p01[ch] * w01 + p11[ch] * w11) >> 16);
+        }
+    }
+
+    if (texture->Vram)
+        rmUnloadTexture(texture);
+    free(texture->Mem);
+    texture->Mem = (u32 *)dst;
+    texture->Width = dw;
+    texture->Height = dh;
+}
+
+/// Converts a CT32 texture to 16-bit GS_PSM_CT16 (A1B5G5R5) to halve RAM and GS VRAM footprint.
+static void texConvertToCT16(GSTEXTURE *texture)
+{
+    if (!texture || !texture->Mem || texture->PSM != GS_PSM_CT32)
+        return;
+
+    int w = texture->Width;
+    int h = texture->Height;
+    size_t dstSize = gsKit_texture_size_ee(w, h, GS_PSM_CT16);
+    u16 *dst = (u16 *)memalign(128, dstSize);
+    if (!dst)
+        return;
+
+    unsigned char *src = (unsigned char *)texture->Mem;
+    int count = w * h;
+    int i;
+    for (i = 0; i < count; i++) {
+        u16 r = (src[4 * i + 0] >> 3) & 0x1F;
+        u16 g = (src[4 * i + 1] >> 3) & 0x1F;
+        u16 b = (src[4 * i + 2] >> 3) & 0x1F;
+        dst[i] = (u16)(r | (g << 5) | (b << 10) | 0x8000);
+    }
+
+    if (texture->Vram)
+        rmUnloadTexture(texture);
+    free(texture->Mem);
+    texture->Mem = (u32 *)dst;
+    texture->PSM = GS_PSM_CT16;
+}
+
+void cacheRoundTextureCorners(GSTEXTURE *texture, int radius)
+{
+    if (!texture || !texture->Mem || radius <= 0)
+        return;
+
+    int w = texture->Width;
+    int h = texture->Height;
+    if (w < 4 || h < 4)
+        return;
+
+    if (!texEnsureCT32(texture))
+        return;
+
+    int maxR = (w < h ? w : h) / 2;
+    if (radius > maxR)
+        radius = maxR;
+
+    // Apply anti-aliased alpha mask to the 4 corner squares (radius x radius)
+    unsigned char *px = (unsigned char *)texture->Mem;
+    float rf = (float)radius;
+    int y, x;
+    for (y = 0; y < radius; y++) {
+        float dy = rf - ((float)y + 0.5f);
+        for (x = 0; x < radius; x++) {
+            float dx = rf - ((float)x + 0.5f);
+            float dist = sqrtf(dx * dx + dy * dy);
+            if (dist <= rf - 0.75f)
+                continue;
+
+            float cov = (dist >= rf + 0.25f) ? 0.0f : (rf + 0.25f - dist);
+            int coords[4][2] = {
+                {x, y},
+                {w - 1 - x, y},
+                {x, h - 1 - y},
+                {w - 1 - x, h - 1 - y},
+            };
+            int c;
+            for (c = 0; c < 4; c++) {
+                int idx = (coords[c][1] * w + coords[c][0]) * 4 + 3;
+                px[idx] = (unsigned char)(px[idx] * cov);
+            }
+        }
+    }
+
+    size_t texSize = gsKit_texture_size_ee(texture->Width, texture->Height, texture->PSM);
+    SyncDCache(texture->Mem, (unsigned char *)texture->Mem + texSize);
+    if (texture->Vram)
+        rmInvalidateTexture(texture);
+}
+
+static void cacheOptimizeTexture(GSTEXTURE *texture, int maxW, int maxH, int use16Bit, int cornerRadius)
+{
+    if (!texture || !texture->Mem)
+        return;
+
+    int needDownscale = (maxW > 0 && maxH > 0 && (texture->Width > maxW || texture->Height > maxH));
+    if (!needDownscale && !use16Bit && cornerRadius <= 0)
+        return;
+
+    if (!texEnsureCT32(texture))
+        return;
+
+    if (needDownscale)
+        texDownscaleCT32(texture, maxW, maxH);
+
+    if (cornerRadius > 0) {
+        cacheRoundTextureCorners(texture, cornerRadius);
+        return; // already synced
+    }
+
+    if (use16Bit)
+        texConvertToCT16(texture);
+
+    size_t texSize = gsKit_texture_size_ee(texture->Width, texture->Height, texture->PSM);
+    SyncDCache(texture->Mem, (unsigned char *)texture->Mem + texSize);
+    if (texture->Vram)
+        rmInvalidateTexture(texture);
+}
 
 // Io handled action...
 static void cacheLoadImage(void *data)
@@ -39,8 +282,10 @@ static void cacheLoadImage(void *data)
 
     if (handler->itemGetImage(handler, req->cache->prefix, req->cache->isPrefixRelative, req->value, req->cache->suffix, texture, GS_PSM_CT24) < 0)
         req->entry->lastUsed = 0;
-    else
+    else {
+        cacheOptimizeTexture(texture, req->cache->maxWidth, req->cache->maxHeight, req->cache->use16Bit, req->cache->cornerRadius);
         req->entry->lastUsed = guiFrameId;
+    }
 
     req->entry->qr = NULL;
 
@@ -94,6 +339,10 @@ image_cache_t *cacheInitCache(int userId, const char *prefix, int isPrefixRelati
     cache->suffix = (char *)malloc(length * sizeof(char));
     memcpy(cache->suffix, suffix, length);
     cache->nextUID = 1;
+    cache->cornerRadius = 0;
+    cache->maxWidth = 0;
+    cache->maxHeight = 0;
+    cache->use16Bit = 0;
     cache->content = (cache_entry_t *)malloc(count * sizeof(cache_entry_t));
 
     int i;
@@ -118,6 +367,11 @@ void cacheDestroyCache(image_cache_t *cache)
 
 GSTEXTURE *cacheGetTexture(image_cache_t *cache, item_list_t *list, int *cacheId, int *UID, char *value)
 {
+    return cacheGetTextureEx(cache, list, cacheId, UID, value, 0);
+}
+
+GSTEXTURE *cacheGetTextureEx(image_cache_t *cache, item_list_t *list, int *cacheId, int *UID, char *value, int flags)
+{
     if (*cacheId == -2) {
         return NULL;
     } else if (*cacheId != -1) {
@@ -137,8 +391,13 @@ GSTEXTURE *cacheGetTexture(image_cache_t *cache, item_list_t *list, int *cacheId
         *cacheId = -1;
     }
 
+    // CACHE_GET_ONLY: never start a new load (used to "touch" already loaded entries so they are not evicted)
+    if (flags & CACHE_GET_ONLY)
+        return NULL;
+
     // under the cache pre-delay (to avoid filling cache while moving around)
-    if (guiInactiveFrames < list->delay)
+    // CACHE_GET_FORCE (look-ahead preloading) intentionally ignores it
+    if (!(flags & CACHE_GET_FORCE) && guiInactiveFrames < list->delay)
         return NULL;
 
     cache_entry_t *currEntry, *oldestEntry = NULL;

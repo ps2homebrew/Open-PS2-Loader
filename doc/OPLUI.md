@@ -1,66 +1,178 @@
-# OPL-UI (Clay Layout Engine)
+# OPL-UI Theme Specification (v3 — Clay Layout Engine)
 
-OPL-UI introduces a declarative, flexbox-based UI runtime powered by [Clay](https://github.com/nicbarker/clay) (`thirdparty/clay.h`) alongside new hardware-accelerated rendering primitives in `renderman`.
+> **Audience:** Theme authors & AI assistants generating `theme.oplui` binary themes (via Python/scripted builders before the standalone compiler is built).
 
-It powers both:
-- **Built-in default screens** (`opluiRenderDefaultMain` and `opluiRenderDefaultInfo`), preserving the classic OPL layout on top of the new engine.
-- **External declarative themes** (`theme.oplui`), allowing theme authors to define custom screens using React Native–inspired components (`View`, `Text`, `Image`, `FlatList`) and `StyleSheet` definitions.
+OPL-UI is a declarative, Flexbox-based UI runtime for Open PS2 Loader powered by **Clay** (`thirdparty/clay.h`) and hardware-accelerated GS primitives in `renderman`.
 
----
-
-## Architecture & Key Files
-
-| File | Responsibility |
-| --- | --- |
-| `thirdparty/clay.h` | Single-header Clay flexbox layout engine (compiled with `CLAY_DISABLE_SIMD` for PS2 MIPS R5900). |
-| `include/oplui.h` / `src/oplui.c` | OPL-UI runtime, `theme.oplui` binary loader, Clay render command executor, and built-in default Main/Info screens. |
-| `include/renderman.h` / `src/renderman.c` | Added `rmDrawRoundedRect`, `rmDrawRoundedPixmap`, `rmDrawGradientRect`, `rmDrawBorderRect`, `rmSetScissor`, and `rmResetScissor`. |
-| `src/menusys.c` | Dispatches Main and Info rendering to `opluiRenderScreen` → `opluiRenderDefaultMain` / `opluiRenderDefaultInfo` → legacy `menuRenderElements`. |
-| `include/themes.h` / `src/themes.c` / `src/dia.c` | `theme_dialog_style_t` (`dialogStyle`) helpers for safe styling of settings menus, dialogs, and the on-screen keyboard. |
-| `src/gui.c` | Initializes/tears down the runtime (`opluiInit` / `opluiEnd`) and adds a 10-frame debounce to the busy loading icon. |
+> **Build Note (Existing Clones / Forks):** OPL's `Makefile` does not automatically rebuild `.o` files when header files (`include/*.h`) change. Anyone updating an existing clone or fork after pulling OPL-UI changes **must run a full clean rebuild (`make clean && make`)** using the same toolchain/Docker image (`ghcr.io/ps2homebrew/ps2homebrew:main`) to avoid struct/ABI mismatches.
 
 ---
 
-## Screen Rendering Hierarchy
+## 1. Architecture & Screen Dispatch
 
-When rendering the Games/Apps list (`menuRenderMain`) or Info page (`menuRenderInfo`):
+When OPL renders the Main screen (`menuRenderMain`) or Info screen (`menuRenderInfo`), it resolves in this order:
 
-1. **Custom `theme.oplui` screen**: If the active theme includes a `theme.oplui` file defining the requested screen (`OPLUI_SCREEN_MAIN`, `OPLUI_SCREEN_INFO`, `OPLUI_SCREEN_APPS_MAIN`, or `OPLUI_SCREEN_APPS_INFO`), `opluiRenderScreen()` renders it.
-2. **Built-in Clay UI default screen**: If `opluiIsReady() && gTheme->useDefault`, OPL renders `opluiRenderDefaultMain()` or `opluiRenderDefaultInfo()`, matching the classic OPL layout.
-3. **Legacy `conf_theme.cfg` fallback**: Classic external themes without `theme.oplui` continue to render via `menuRenderElements()`.
+1. **External `theme.oplui` screen**: Loaded from `<themePath>theme.oplui` (`OPLUI_SCREEN_MAIN`, `OPLUI_SCREEN_INFO`, `OPLUI_SCREEN_APPS_MAIN`, `OPLUI_SCREEN_APPS_INFO`).
+2. **Built-in Clay UI default screen**: `opluiRenderDefaultMain()` / `opluiRenderDefaultInfo()` when `opluiIsReady() && gTheme->useDefault`.
+3. **Legacy `conf_theme.cfg` fallback**: Classic external themes without `theme.oplui`.
 
----
-
-## Components & StyleSheet (`theme.oplui`)
-
-External themes are compiled into a packed binary file named `theme.oplui` (magic `0x4E52504F` / `"OPRN"`, version `1`) placed inside the theme directory.
-
-### Components (`RNComponentType`)
-- `RN_VIEW`: Flexbox container supporting `flexDirection`, `justifyContent`, `alignItems`, `padding`, `margin`, `gap`, `backgroundColor`, `border*Width`, `borderColor`, `borderRadius` (px or `%`), `opacity`, `overflow: hidden` (hardware scissor), and `position: absolute`.
-- `RN_TEXT`: Text element bound to static strings or dynamic sources (`RN_TEXT_GAME_TITLE`, `RN_TEXT_GAME_ID`, `RN_TEXT_GAME_ATTR`, `RN_TEXT_SELECTED_TITLE`, `RN_TEXT_SELECTED_ID`, `RN_TEXT_DEVICE_NAME`, `RN_TEXT_DEVICE_COUNT`, `RN_TEXT_CLOCK`).
-- `RN_IMAGE`: Texture element bound to theme assets (`RN_IMG_THEME`), game artwork (`COV`, `BG`, `ICO`, `LGO`, `SCR`, `SCR2`), device icons (`RN_IMG_DEVICE_ICON`), or loading animation (`RN_IMG_LOADING_ICON`), with `resizeMode` (`CONTAIN`, `COVER`, `STRETCH`, `CENTER`) and rounded corners.
-- `RN_FLATLIST`: Virtualized list/grid supporting vertical lists (`OPLUI_NAV_VERTICAL`), horizontal carousels (`OPLUI_NAV_HORIZONTAL`), and multi-column grids (`OPLUI_NAV_GRID`), with optional `focusStyleIdx` and focus transition animation (`animDurationMs`).
+### Logical Square-Pixel Canvas (4:3 vs 16:9)
+`renderman` abstracts all PS2 video modes (NTSC 448i, PAL 512i, 480p, 576p, 720p, 1080i) into a `640×480` virtual framebuffer. OPL-UI runs Clay on a **square-pixel logical canvas**:
+- **4:3 (Widescreen OFF):** `640 × 480` logical pixels.
+- **16:9 (Widescreen ON / 720p / 1080i):** `854 × 480` logical pixels (`640 * 4 / 3`).
+- At render time, all logical X coordinates and widths are automatically projected to `renderman` (`lx * 0.75`), and text measurements are converted back to logical width (`rmW * 4 / 3`).
+- **Rule for theme authors:** Design in square pixels (`1:1`). Use `flex: 1` (`CLAY_SIZING_GROW`) or `%` widths on flexible containers so layouts automatically expand from `640` to `854` in widescreen without distortion or alignment drift.
 
 ---
 
-## Widescreen (16:9) vs 4:3 Behavior
+## 2. Binary File Format (`theme.oplui`, Version 3)
 
-On PlayStation 2, enabling **Widescreen (16:9)** keeps the virtual `640×480` coordinate space and scales aspect-locked elements horizontally by `3/4` via `rmWideScale()` (`(x * iAspectWidth) >> 2`), so the TV stretching 4:3 → 16:9 restores true proportions.
+All multi-byte integers and floats are **little-endian** (PS2 MIPS R5900), packed with `#pragma pack` / `__attribute__((packed))`.
 
-- **Images (`rnDrawImageInBox`)**: `RN_RESIZE_CONTAIN`, `RN_RESIZE_COVER`, and `RN_RESIZE_CENTER` automatically apply `rmWideScale(tex->Width)`, preventing covers, discs, and icons from appearing stretched in 16:9.
-- **Built-in default screens**: Anchored overlays (such as the cover overlay and disc) compute their horizontal offset dynamically using `rmWideScale()` so alignment remains consistent in both 4:3 and 16:9.
-- **External `theme.oplui` themes**: Layout coordinates (`width`, `left`, `right`, `padding`, `gap`) are currently evaluated in virtual `640×480` units without per-aspect media queries.
+### File Layout (in order)
+1. `RNThemeHeader` (fixed header)
+2. `RNStyle[header.styleCount]`
+3. `RNNode[header.nodeCount]`
+4. `RNImageEntry[header.imageCount]` (each is `uint32_t pathOffset` into string table, relative to theme folder)
+5. `char stringTable[header.stringTableSize]` (null-terminated UTF-8/ASCII strings)
+
+### `RNThemeHeader` (`struct` fields in exact binary order)
+| Offset/Field | C Type | Description |
+| --- | --- | --- |
+| `magic` | `uint32_t` | Must be `0x4E52504F` (`"OPRN"` in little-endian). |
+| `version` | `uint16_t` | Must be `3`. |
+| `flags` | `uint16_t` | Reserved (`0`). |
+| `nodeCount` | `uint16_t` | Number of `RNNode` entries (`1..1024`). |
+| `styleCount` | `uint16_t` | Number of `RNStyle` entries (`0..1024`). |
+| `imageCount` | `uint16_t` | Number of `RNImageEntry` entries (`0..128`). |
+| `headerPad` | `uint16_t` | Padding (`0`). |
+| `stringTableSize` | `uint32_t` | Byte size of string table (`<= 262144`). |
+| `mainRoot` | `int16_t` | Root node index for Games Main screen (`-1` = unused). |
+| `infoRoot` | `int16_t` | Root node index for Games Info screen (`-1` = unused). |
+| `appsMainRoot` | `int16_t` | Root node index for Apps Main screen (`-1` = unused). |
+| `appsInfoRoot` | `int16_t` | Root node index for Apps Info screen (`-1` = unused). |
+| `navMode` | `uint8_t` | Fallback nav mode: `0`=Vertical, `1`=Horizontal, `2`=Grid. |
+| `gridColumns` | `uint8_t` | Default grid columns (`>= 1`). |
+| `animDurationMs` | `uint16_t` | Focus scale transition duration in ms (e.g. `180`). |
+| `dialogTextColor` | `RNColor` | RGBA (`0..255`). Applied if `dialogFlags & 0x01`. |
+| `dialogUiTextColor` | `RNColor` | RGBA (`0..255`). Applied if `dialogFlags & 0x02`. |
+| `dialogSelTextColor` | `RNColor` | RGBA (`0..255`). Applied if `dialogFlags & 0x04`. |
+| `dialogBorderColor` | `RNColor` | RGBA (`0..255`). Applied if `dialogFlags & 0x08`. |
+| `dialogBgOverlay` | `RNColor` | RGBA (`0..255`). Applied if `dialogFlags & 0x10`. |
+| `dialogBgImageIdx` | `int16_t` | Index into `RNImageEntry` for Settings/Dialog BG (`-1` = plasma). |
+| `dialogFontSlot` | `uint8_t` | Font slot `0..15` for Settings/Dialogs. |
+| `dialogFlags` | `uint8_t` | Bitmask enabling the dialog colors/overlay above. |
+
+> **Safe Dialog Styling:** Dialog/Settings positions, sizes, and texts are intentionally fixed in `src/dia.c` and `src/menusys.c` so custom themes cannot break configuration screens.
 
 ---
 
-## Safe Dialog & Settings Styling (`dialogStyle`)
+## 3. Components (`RNNode`)
 
-To prevent custom themes from breaking OPL's Settings menus, dialogs, or on-screen keyboard, `RNThemeHeader` exposes a restricted, layout-safe `dialogStyle` configuration:
+### `RNNode` Fields (exact binary order)
+| Field | C Type | Description |
+| --- | --- | --- |
+| `type` | `uint8_t` | `0`=`RN_VIEW` (layout only), `1`=`RN_TEXT`, `2`=`RN_IMAGE`, `3`=`RN_FLATLIST`, `4`=`RN_TOUCHABLE_OPACITY` (interactive/focusable) |
+| `textSource` | `uint8_t` | For `RN_TEXT`: `0`=Static (`textOffset`), `1`=GameTitle, `2`=GameID, `3`=GameAttr (`textOffset` is key like `"Genre"`), `4`=SelectedTitle, `5`=SelectedID, `6`=DeviceName, `7`=DeviceCount, `8`=Clock |
+| `imageSource` | `uint8_t` | For `RN_IMAGE`: `0`=Theme (`imageIdx`), `1`=Cover (`COV`), `2`=BG, `3`=Disc (`ICO`), `4`=Logo (`LGO`), `5`=Scr (`SCR`), `6`=Scr2 (`SCR2`), `7`=DeviceIcon, `8`=LoadingIcon |
+| `horizontal` | `uint8_t` | For `RN_FLATLIST`: `0`=Vertical, `1`=Horizontal |
+| `styleIdx` | `int16_t` | Normal `RNStyle[]` index (`-1` = default) |
+| `focusStyleIdx` | `int16_t` | Focused `RNStyle[]` index when cursor is on element (`-1` = fallback) |
+| `imageIdx` | `int16_t` | Theme image index or fallback (`-1` = none) |
+| `numColumns` | `int16_t` | For `RN_FLATLIST`: `> 1` enables Grid layout (when `horizontal == 0`) |
+| `windowSize` | `int16_t` | For `RN_FLATLIST`: visible item count (`0` = default 15 vertical / 7 horizontal) |
+| `firstChild` | `int16_t` | First child node index (`-1` = none) |
+| `nextSibling` | `int16_t` | Next sibling node index (`-1` = none) |
+| `activeStyleIdx` | `int16_t` | Active-without-focus `RNStyle[]` index (e.g., active device tab while browsing games; `-1` = none) |
+| `textOffset` | `uint32_t` | Offset in `stringTable` for static text or attribute key |
+| `focusFlags` | `uint8_t` | Bitmask: `0x01`=`FOCUSABLE`, `0x02`=`INITIAL_FOCUS`, `0x04`=`HORIZONTAL_MENU`, `0x08`=`AUTO_SELECT`, `0x10`=`HIDE_DISABLED`, `0x20`=`HIDE_UNRECOGNIZED` |
+| `action` | `uint8_t` | Action on confirm button (see table below) |
+| `dataSource` | `uint8_t` | For `RN_FLATLIST` / `SELECT_DEVICE`: `0`=CurrentMenu, `1`=BDM(USB), `2`=ETH(SMB), `3`=HDD, `4`=APPS, `5`=Devices (dynamic tabs) |
+| `activeOpacity` | `uint8_t` | `RN_TOUCHABLE_OPACITY` press opacity (`0` or `255` = no fade) |
+| `nextFocusUp` | `int16_t` | Explicit target node index on Up (`-1` = auto spatial navigation) |
+| `nextFocusDown` | `int16_t` | Explicit target node index on Down (`-1` = auto spatial navigation) |
+| `nextFocusLeft` | `int16_t` | Explicit target node index on Left (`-1` = auto spatial navigation) |
+| `nextFocusRight` | `int16_t` | Explicit target node index on Right (`-1` = auto spatial navigation) |
+| `disabledStyleIdx` | `int16_t` | Disabled/unrecognized `RNStyle[]` index (`-1` = fallback) |
+| `focusTargetNode` | `int16_t` | Target node index for `RN_ACTION_FOCUS_NODE` (`-1` = none) |
 
-- **Customizable**:
-  - Background image (`dialogBgImageIdx`, fallback to plasma)
-  - Background overlay color & alpha (`dialogBgOverlay`, `dialogFlags & 0x10`)
-  - Text, UI text, selected text, and border/divider colors (`dialogTextColor`, `dialogUiTextColor`, `dialogSelTextColor`, `dialogBorderColor`)
-  - Font slot (`dialogFontSlot`, `0..THM_MAX_FONTS-1`)
-- **Fixed by design**:
-  - Dialog dimensions, margins, item positions, and text strings remain fixed in `src/dia.c` and `src/menusys.c` so all settings screens stay readable and usable.
+### Confirm Actions (`RNNodeAction`)
+| Value | Constant | Behavior on Confirm (`gSelectButton`) |
+| --- | --- | --- |
+| `0` | `RN_ACTION_NONE` | No action |
+| `1` | `RN_ACTION_RUN_GAME` | Launches the selected game |
+| `2` | `RN_ACTION_OPEN_INFO` | Opens the Info screen (`Square`) |
+| `3` | `RN_ACTION_OPEN_OPTIONS` | Opens Game Options (`Triangle`) |
+| `4` | `RN_ACTION_OPEN_MENU` | Opens OPL Settings / Main Menu (`Start`) |
+| `5` | `RN_ACTION_REFRESH` | Refreshes current game list (`Select`) |
+| `6` | `RN_ACTION_DEVICE_PREV` | Switches to previous device tab |
+| `7` | `RN_ACTION_DEVICE_NEXT` | Switches to next device tab |
+| `8` | `RN_ACTION_DEVICE_TABS` | Single-pill device switcher (Left/Right switch devices; Up/Down jump out) |
+| `9` | `RN_ACTION_SELECT_DEVICE` | Selects the device bound to this tab/button without moving focus away |
+| `10` | `RN_ACTION_FOCUS_NODE` | Moves focus directly to `focusTargetNode` |
+
+---
+
+## 4. StyleSheet (`RNStyle`)
+
+Exact binary layout (packed, little-endian):
+- **Floats (8 × `float`):** `flex`, `width`, `height`, `top`, `left`, `right`, `bottom`, `scale` (`0` or `1.0` = normal, e.g. `1.08` on `focusStyleIdx`)
+- **Spacing (`10 × uint16_t`):** `paddingTop`, `paddingRight`, `paddingBottom`, `paddingLeft`, `marginTop`, `marginRight`, `marginBottom`, `marginLeft`, `gap`, `lineHeight`
+- **Layout enums (`8 × uint8_t`):**
+  - `widthUnit`, `heightUnit`: `0`=Auto, `1`=Px, `2`=Percent (`0..100`)
+  - `flexDirection`: `0`=Column, `1`=Row
+  - `justifyContent`, `alignItems`: `0`=Start, `1`=Center, `2`=End, `3`=Stretch
+  - `position`: `0`=Relative, `1`=Absolute Top-Left (`top`/`left`), `2`=Absolute Top-Right (`top`/`right`), `3`=Absolute Bottom-Left (`bottom`/`left`), `4`=Absolute Bottom-Right (`bottom`/`right`)
+  - `overflow`: `0`=Visible, `1`=Hidden (hardware GS scissor clipping)
+  - `resizeMode`: `0`=Contain, `1`=Cover, `2`=Stretch, `3`=Center
+- **Borders & Visuals (`8 × uint8_t`):** `borderTopWidth`, `borderRightWidth`, `borderBottomWidth`, `borderLeftWidth`, `borderRadius`, `borderRadiusPct` (`0`=px, `1`=% where `50` = circle), `opacity` (`0`=255 opaque, `1..255`), `fontFamily` (`0..15`)
+- **Text & Z (`uint8_t`, `uint8_t`, `int16_t`):** `textAlign` (`0`=left, `1`=center, `2`=right), `numberOfLines` (`0`=wrap, `1`=single line), `zIndex`
+- **Colors (`4 × RNColor` RGBA `uint8_t[4]`):** `backgroundColor`, `borderColor`, `color` (text), `tintColor` (image)
+
+---
+
+## 5. Declarative Focus Manager & Multi-FlatList Rules
+
+OPL-UI includes a lightweight TV-style Focus Manager (max `32` focusable nodes per screen, ~1 KB static RAM, zero `malloc`, zero per-frame navigation cost):
+
+1. **Component Separation (React Native-like):**
+   - `RN_VIEW`, `RN_IMAGE`, and `RN_TEXT` are **never** focusable and are ignored by directional navigation.
+   - `RN_TOUCHABLE_OPACITY` is the interactive component for buttons, tabs, and `RN_FLATLIST` item templates. It supports 4 visual states (`focus` → `active` → `disabled` → `normal`) and propagates its state to child `RN_TEXT`/`RN_IMAGE`/`RN_VIEW` nodes.
+   - `RN_FLATLIST` with game data (`CURRENT_MENU`, `BDM`, `ETH`, `HDD`, `APPS`) is focusable as a list; `RN_FLATLIST` with `RN_DATA_DEVICES` registers each rendered `RN_TOUCHABLE_OPACITY` tab individually so Left/Right flow across tabs and neighboring buttons seamlessly.
+2. **Initial Focus:**
+   - First node with `RN_FLAG_INITIAL_FOCUS` → else first `RN_FLATLIST` → else first focusable node.
+3. **Axis Ownership & Escape:**
+   - **Horizontal `RN_FLATLIST` (`horizontal = 1`):** Left/Right browse games; **Up/Down immediately jump** to the neighbor focusable node regardless of how many games remain.
+   - **Vertical `RN_FLATLIST` (`horizontal = 0`, `numColumns <= 1`):** Up/Down browse games (escaping on top/bottom edges); **Left/Right jump** to neighbor focusables (or switch devices if none exist).
+   - **Grid `RN_FLATLIST` (`numColumns > 1`):** All 4 directions browse cells and escape at grid edges.
+   - **Single-pill Device Switcher (`RN_ACTION_DEVICE_TABS` or `RN_FLAG_HORIZONTAL_MENU`):** Left/Right switch devices; Up/Down jump out immediately.
+   - **Standard `RN_TOUCHABLE_OPACITY` (dynamic device tabs, buttons, 2×2 cards):** All 4 directions move freely via the Focus Manager; Confirm triggers `action` (without forcing focus downward). Adding `RN_FLAG_AUTO_SELECT` on a `RN_DATA_DEVICES` list switches devices immediately as focus moves across tabs.
+4. **Target Resolution (2 layers):**
+   - **Explicit:** If `nextFocusUp/Down/Left/Right >= 0`, jump directly to that `nodeIdx`.
+   - **Automatic Spatial Navigation (`-1`):** Uses Clay's computed bounding boxes `(x, y, w, h)` with span-aware perpendicular distance (`perp = 0` when aligned within a wide candidate's `[x, x+w]` or `[y, y+h]` span) and edge-to-edge primary distance (`score = primaryDist + 4.0 * perpDist`), ensuring wide lists/carousels are never skipped.
+5. **Multiple `RN_FLATLIST`s on the Same Screen:**
+   - Assign distinct `dataSource` values (e.g., `RN_DATA_BDM` on row 1 and `RN_DATA_APPS` or `RN_DATA_ETH` on row 2). Each list preserves its own independent selected item and scroll position when focus moves between rows.
+
+---
+
+## 6. Conceptual Example (Menu + Two Horizontal FlatLists)
+
+```text
+Screen (RN_VIEW, flexDirection: column, width: 100%, height: 100%, padding: 24, gap: 16)
+├── TopTabs (RN_VIEW, focusFlags: FOCUSABLE | HORIZONTAL_MENU, action: DEVICE_TABS)
+│   └── TabLabel (RN_TEXT, textSource: RN_TEXT_DEVICE_NAME)
+├── GamesRow (RN_FLATLIST, horizontal: 1, dataSource: RN_DATA_CURRENT_MENU, focusFlags: INITIAL_FOCUS)
+│   └── GameCard (RN_VIEW, styleIdx: cardStyle, focusStyleIdx: cardFocusStyle)
+│       └── Cover (RN_IMAGE, imageSource: RN_IMG_ART_COVER, resizeMode: CONTAIN)
+└── AppsRow (RN_FLATLIST, horizontal: 1, dataSource: RN_DATA_APPS)
+    └── AppCard (RN_VIEW, styleIdx: cardStyle, focusStyleIdx: cardFocusStyle)
+        └── AppTitle (RN_TEXT, textSource: RN_TEXT_GAME_TITLE)
+```
+
+With `nextFocus* = -1` on all nodes:
+- Starts focused on `GamesRow`.
+- **Left/Right** scrolls `GamesRow`.
+- **Up** jumps to `TopTabs` (where **Left/Right** switches USB/SMB/HDD/APPS).
+- **Down** from `TopTabs` returns to `GamesRow`.
+- **Down** from `GamesRow` (from *any* game) immediately jumps to `AppsRow`.
+- **Up** from `AppsRow` returns to `GamesRow` on the exact game where you left off.

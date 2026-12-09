@@ -1037,6 +1037,216 @@ static void menuStepV(int delta)
 
 void menuHandleInputMain()
 {
+    // Generic declarative Focus Manager (active whenever a theme.oplui screen defines focusable nodes)
+    if (opluiHasFocusables()) {
+        uint8_t fType = RN_VIEW, fFlags = 0, fAction = RN_ACTION_NONE, fHoriz = 0, fDataSrc = RN_DATA_CURRENT_MENU;
+        int16_t fCols = 1;
+        if (opluiGetFocusedInfo(&fType, &fFlags, &fAction, &fHoriz, &fCols, &fDataSrc)) {
+            if (fType == RN_FLATLIST) {
+                menu_list_t *targetMenu = opluiResolveFlatListMenu(selected_item, fDataSrc);
+                if (targetMenu && targetMenu != selected_item)
+                    selected_item = targetMenu;
+
+                submenu_list_t *cur = (selected_item && selected_item->item) ? selected_item->item->current : NULL;
+
+                if (fHoriz) {
+                    // Horizontal FlatList: Left/Right browse games; Up/Down immediately jump to neighbor focusables
+                    if (getKey(KEY_LEFT)) {
+                        if (cur && cur->prev)
+                            menuPrevV();
+                        else if (opluiMoveFocus(OPLUI_DIR_LEFT))
+                            sfxPlay(SFX_CURSOR);
+                    } else if (getKey(KEY_RIGHT)) {
+                        if (cur && cur->next)
+                            menuNextV();
+                        else if (opluiMoveFocus(OPLUI_DIR_RIGHT))
+                            sfxPlay(SFX_CURSOR);
+                    } else if (getKey(KEY_UP)) {
+                        if (opluiMoveFocus(OPLUI_DIR_UP))
+                            sfxPlay(SFX_CURSOR);
+                    } else if (getKey(KEY_DOWN)) {
+                        if (opluiMoveFocus(OPLUI_DIR_DOWN))
+                            sfxPlay(SFX_CURSOR);
+                    }
+                } else if (fCols > 1) {
+                    // Grid FlatList: D-pad moves inside grid and escapes on top/bottom/side edges
+                    if (getKey(KEY_LEFT)) {
+                        if (cur && cur->prev)
+                            menuPrevV();
+                        else if (opluiMoveFocus(OPLUI_DIR_LEFT))
+                            sfxPlay(SFX_CURSOR);
+                    } else if (getKey(KEY_RIGHT)) {
+                        if (cur && cur->next)
+                            menuNextV();
+                        else if (opluiMoveFocus(OPLUI_DIR_RIGHT))
+                            sfxPlay(SFX_CURSOR);
+                    } else if (getKey(KEY_UP)) {
+                        if (cur && cur->prev)
+                            menuStepV(-fCols);
+                        else if (opluiMoveFocus(OPLUI_DIR_UP))
+                            sfxPlay(SFX_CURSOR);
+                    } else if (getKey(KEY_DOWN)) {
+                        if (cur && cur->next)
+                            menuStepV(fCols);
+                        else if (opluiMoveFocus(OPLUI_DIR_DOWN))
+                            sfxPlay(SFX_CURSOR);
+                    }
+                } else {
+                    // Vertical FlatList: Up/Down browse games (escape on top/bottom edge); Left/Right jump to neighbor or switch device
+                    if (getKey(KEY_UP)) {
+                        if (cur && cur->prev)
+                            menuPrevV();
+                        else if (opluiMoveFocus(OPLUI_DIR_UP))
+                            sfxPlay(SFX_CURSOR);
+                    } else if (getKey(KEY_DOWN)) {
+                        if (cur && cur->next)
+                            menuNextV();
+                        else if (opluiMoveFocus(OPLUI_DIR_DOWN))
+                            sfxPlay(SFX_CURSOR);
+                    } else if (getKey(KEY_LEFT)) {
+                        if (opluiMoveFocus(OPLUI_DIR_LEFT))
+                            sfxPlay(SFX_CURSOR);
+                        else
+                            menuPrevH();
+                    } else if (getKey(KEY_RIGHT)) {
+                        if (opluiMoveFocus(OPLUI_DIR_RIGHT))
+                            sfxPlay(SFX_CURSOR);
+                        else
+                            menuNextH();
+                    }
+                }
+
+                // Action buttons on focused FlatList
+                if (getKeyOn(KEY_CROSS)) {
+                    selected_item->item->execCross(selected_item->item);
+                } else if (getKeyOn(KEY_TRIANGLE)) {
+                    selected_item->item->execTriangle(selected_item->item);
+                } else if (getKeyOn(KEY_CIRCLE)) {
+                    selected_item->item->execCircle(selected_item->item);
+                } else if (getKeyOn(KEY_SQUARE)) {
+                    selected_item->item->execSquare(selected_item->item);
+                } else if (getKeyOn(KEY_START)) {
+                    menuInitMainMenu();
+                    guiSwitchScreen(GUI_SCREEN_MENU);
+                } else if (getKeyOn(KEY_SELECT)) {
+                    selected_item->item->refresh(selected_item->item);
+                } else if (getKey(KEY_L1)) {
+                    menuPrevH();
+                } else if (getKey(KEY_R1)) {
+                    menuNextH();
+                } else if (getKeyOn(KEY_L2)) {
+                    menuFirstPage();
+                } else if (getKeyOn(KEY_R2)) {
+                    menuLastPage();
+                }
+                return;
+            }
+
+            // Focused RN_TOUCHABLE_OPACITY (single-pill device switcher or horizontal menu strip)
+            if (fAction == RN_ACTION_DEVICE_TABS || (fFlags & RN_FLAG_HORIZONTAL_MENU)) {
+                if (getKey(KEY_LEFT)) {
+                    menuPrevH();
+                } else if (getKey(KEY_RIGHT)) {
+                    menuNextH();
+                } else if (getKey(KEY_UP)) {
+                    if (opluiMoveFocus(OPLUI_DIR_UP))
+                        sfxPlay(SFX_CURSOR);
+                } else if (getKey(KEY_DOWN)) {
+                    if (opluiMoveFocus(OPLUI_DIR_DOWN))
+                        sfxPlay(SFX_CURSOR);
+                } else if (getKeyOn(KEY_START)) {
+                    menuInitMainMenu();
+                    guiSwitchScreen(GUI_SCREEN_MENU);
+                }
+                return;
+            }
+
+            // General focusable TouchableOpacity (tabs, buttons, cards): 4-way spatial navigation
+            int moved = 0;
+            if (getKey(KEY_UP))
+                moved = opluiMoveFocus(OPLUI_DIR_UP);
+            else if (getKey(KEY_DOWN))
+                moved = opluiMoveFocus(OPLUI_DIR_DOWN);
+            else if (getKey(KEY_LEFT))
+                moved = opluiMoveFocus(OPLUI_DIR_LEFT);
+            else if (getKey(KEY_RIGHT))
+                moved = opluiMoveFocus(OPLUI_DIR_RIGHT);
+
+            if (moved) {
+                sfxPlay(SFX_CURSOR);
+                uint8_t newFlags = 0, newAction = 0;
+                if (opluiGetFocusedInfo(NULL, &newFlags, &newAction, NULL, NULL, NULL) &&
+                    (newFlags & RN_FLAG_AUTO_SELECT) && newAction == RN_ACTION_SELECT_DEVICE) {
+                    menu_list_t *devMenu = opluiGetFocusedDeviceMenu();
+                    if (devMenu && devMenu != selected_item) {
+                        selected_item = devMenu;
+                        itemConfigId = -1;
+                    }
+                }
+                return;
+            }
+
+            if (getKeyOn(gSelectButton)) {
+                switch (fAction) {
+                    case RN_ACTION_RUN_GAME:
+                        if (gSelectButton == KEY_CIRCLE)
+                            selected_item->item->execCircle(selected_item->item);
+                        else
+                            selected_item->item->execCross(selected_item->item);
+                        break;
+                    case RN_ACTION_OPEN_INFO:
+                        selected_item->item->execSquare(selected_item->item);
+                        break;
+                    case RN_ACTION_OPEN_OPTIONS:
+                        selected_item->item->execTriangle(selected_item->item);
+                        break;
+                    case RN_ACTION_OPEN_MENU:
+                        menuInitMainMenu();
+                        guiSwitchScreen(GUI_SCREEN_MENU);
+                        break;
+                    case RN_ACTION_REFRESH:
+                        selected_item->item->refresh(selected_item->item);
+                        break;
+                    case RN_ACTION_DEVICE_PREV:
+                        menuPrevH();
+                        break;
+                    case RN_ACTION_DEVICE_NEXT:
+                        menuNextH();
+                        break;
+                    case RN_ACTION_SELECT_DEVICE: {
+                        menu_list_t *devMenu = opluiGetFocusedDeviceMenu();
+                        if (!devMenu && fDataSrc != RN_DATA_CURRENT_MENU)
+                            devMenu = opluiResolveFlatListMenu(selected_item, fDataSrc);
+                        if (devMenu && devMenu != selected_item) {
+                            selected_item = devMenu;
+                            itemConfigId = -1;
+                            sfxPlay(SFX_CURSOR);
+                        }
+                        break;
+                    }
+                    case RN_ACTION_FOCUS_NODE: {
+                        int16_t tgt = opluiGetFocusedTargetNode();
+                        if (tgt >= 0) {
+                            opluiSetFocusedNode(tgt);
+                            sfxPlay(SFX_CURSOR);
+                        }
+                        break;
+                    }
+                    default:
+                        break;
+                }
+            } else if (getKeyOn(KEY_START)) {
+                menuInitMainMenu();
+                guiSwitchScreen(GUI_SCREEN_MENU);
+            } else if (getKey(KEY_L1)) {
+                menuPrevH();
+            } else if (getKey(KEY_R1)) {
+                menuNextH();
+            }
+            return;
+        }
+    }
+
     int navMode = opluiGetNavMode();
 
     if (navMode == OPLUI_NAV_HORIZONTAL) {

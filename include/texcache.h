@@ -35,6 +35,14 @@ typedef struct
 
     int nextUID;
 
+    /// Optional rounded corner radius (in texture pixels, 0 = sharp corners)
+    int cornerRadius;
+    /// Optional max dimensions in RAM/VRAM (0 = keep original; only downscales, never upscales)
+    int maxWidth;
+    int maxHeight;
+    /// Non-zero converts opaque textures to 16-bit CT16 (halves VRAM and RAM usage)
+    int use16Bit;
+
     /// the cache entries itself
     cache_entry_t *content;
 } image_cache_t;
@@ -56,5 +64,14 @@ image_cache_t *cacheInitCache(int userId, const char *prefix, int isPrefixRelati
 void cacheDestroyCache(image_cache_t *cache);
 
 GSTEXTURE *cacheGetTexture(image_cache_t *cache, item_list_t *list, int *cacheId, int *UID, char *value);
+
+/// Flags for cacheGetTextureEx
+#define CACHE_GET_ONLY  0x01 ///< only return an already loaded texture (refreshes its LRU stamp), never queue a load
+#define CACHE_GET_FORCE 0x02 ///< queue the load right away, ignoring the "inactive frames" delay (preloading)
+
+GSTEXTURE *cacheGetTextureEx(image_cache_t *cache, item_list_t *list, int *cacheId, int *UID, char *value, int flags);
+
+/// Applies anti-aliased transparent rounded corners to a texture in RAM (converts CT24/T8/T4 to CT32 if needed).
+void cacheRoundTextureCorners(GSTEXTURE *texture, int radius);
 
 #endif

@@ -503,19 +503,21 @@ void rmDrawRoundedRect(int x, int y, int w, int h, int radius, u64 color)
     if (h > radius * 2)
         rmDrawRect(x, y + radius, w, h - radius * 2, color);
 
-    // Top and bottom rounded caps (fast horizontal scanline strips, zero texture overhead)
-    for (int i = 0; i < radius; i++) {
+    // Top and bottom rounded caps (2px vertical strips for radius >= 6 halve GS primitive count)
+    int step = (radius >= 6) ? 2 : 1;
+    int r2 = radius * radius;
+    for (int i = 0; i < radius; i += step) {
+        int stripH = (i + step <= radius) ? step : (radius - i);
         int dy = radius - i;
         int dx = 0;
-        int r2 = radius * radius;
         int dy2 = dy * dy;
         while ((dx + 1) * (dx + 1) + dy2 <= r2)
             dx++;
         int inset = radius - dx;
         int rw = w - inset * 2;
         if (rw > 0) {
-            rmDrawRect(x + inset, y + i, rw, 1, color);
-            rmDrawRect(x + inset, y + h - 1 - i, rw, 1, color);
+            rmDrawRect(x + inset, y + i, rw, stripH, color);
+            rmDrawRect(x + inset, y + h - i - stripH, rw, stripH, color);
         }
     }
 }

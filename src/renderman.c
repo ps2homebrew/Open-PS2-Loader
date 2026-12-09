@@ -727,6 +727,10 @@ void rmDrawRoundedBorderRect(int x, int y, int w, int h, int left, int right, in
 
 void rmSetScissor(int x, int y, int w, int h)
 {
+    // In hires multi-pass modes (720p/1080i), gsKit_hires owns the hardware scissor per pass
+    if (hires)
+        return;
+
     int x0 = X_SCALE(x) + iDisplayXOff;
     int y0 = Y_SCALE(y) + iDisplayYOff;
     int x1 = X_SCALE(x + w) + iDisplayXOff - 1;
@@ -750,6 +754,8 @@ void rmSetScissor(int x, int y, int w, int h)
 
 void rmResetScissor(void)
 {
+    if (hires)
+        return;
     gsKit_set_scissor(gsGlobal, GS_SCISSOR_RESET);
 }
 

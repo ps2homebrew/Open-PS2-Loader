@@ -89,10 +89,10 @@ All multi-byte integers and floats are **little-endian** (PS2 MIPS R5900), packe
 | `action` | `uint8_t` | Action on confirm button (see table below) |
 | `dataSource` | `uint8_t` | For `RN_FLATLIST` / `SELECT_DEVICE`: `0`=CurrentMenu, `1`=BDM(USB), `2`=ETH(SMB), `3`=HDD, `4`=APPS, `5`=Devices (dynamic tabs) |
 | `activeOpacity` | `uint8_t` | `RN_TOUCHABLE_OPACITY` press opacity (`0` or `255` = no fade) |
-| `nextFocusUp` | `int16_t` | Explicit target node index on Up (`-1` = auto spatial navigation) |
-| `nextFocusDown` | `int16_t` | Explicit target node index on Down (`-1` = auto spatial navigation) |
-| `nextFocusLeft` | `int16_t` | Explicit target node index on Left (`-1` = auto spatial navigation) |
-| `nextFocusRight` | `int16_t` | Explicit target node index on Right (`-1` = auto spatial navigation) |
+| `nextFocusUp` | `int16_t` | Explicit target node index on Up (`-1` = auto spatial navigation, `-2` or self = lock) |
+| `nextFocusDown` | `int16_t` | Explicit target node index on Down (`-1` = auto spatial navigation, `-2` or self = lock) |
+| `nextFocusLeft` | `int16_t` | Explicit target node index on Left (`-1` = auto spatial navigation, `-2` or self = lock) |
+| `nextFocusRight` | `int16_t` | Explicit target node index on Right (`-1` = auto spatial navigation, `-2` or self = lock) |
 | `disabledStyleIdx` | `int16_t` | Disabled/unrecognized `RNStyle[]` index (`-1` = fallback) |
 | `focusTargetNode` | `int16_t` | Target node index for `RN_ACTION_FOCUS_NODE` (`-1` = none) |
 
@@ -148,12 +148,15 @@ OPL-UI includes a lightweight TV-style Focus Manager (max `32` focusable nodes p
    - **Single-pill Device Switcher (`RN_ACTION_DEVICE_TABS` or `RN_FLAG_HORIZONTAL_MENU`):** Left/Right switch devices; Up/Down jump out immediately.
    - **Standard `RN_TOUCHABLE_OPACITY` (dynamic device tabs, buttons, 2×2 cards):** All 4 directions move freely via the Focus Manager; Confirm triggers `action` (without forcing focus downward). Adding `RN_FLAG_AUTO_SELECT` on a `RN_DATA_DEVICES` list switches devices immediately as focus moves across tabs.
 4. **Target Resolution (2 layers):**
-   - **Explicit:** If `nextFocusUp/Down/Left/Right >= 0`, jump directly to that `nodeIdx`.
-   - **Automatic Spatial Navigation (`-1`):** Uses Clay's computed bounding boxes `(x, y, w, h)` with span-aware perpendicular distance (`perp = 0` when aligned within a wide candidate's `[x, x+w]` or `[y, y+h]` span) and edge-to-edge primary distance (`score = primaryDist + 4.0 * perpDist`), ensuring wide lists/carousels are never skipped.
+   - **Explicit:** If `nextFocusUp/Down/Left/Right >= 0`, jump directly to that `nodeIdx` (use `-2` / `RN_FOCUS_LOCK` or the node's own index to lock movement in that direction).
+   - **Automatic Spatial Navigation (`-1`):** Uses Clay's computed bounding boxes `(x, y, w, h)` with span-aware perpendicular distance (`perp = 0` when aligned within a wide candidate's `[x, x+w]` or `[y, y+h]` span) and edge-to-edge primary distance (`score = primaryDist + 4.0 * perpDist`). Left/Right navigation requires vertical band overlap so row ends stop naturally instead of jumping to distant rows.
 5. **Focus Groups & Restoration (`RN_FLAG_FOCUS_RESTORE`):**
    - `RN_FLATLIST` with `RN_DATA_DEVICES` automatically acts as a focus-restore group, and any `RN_VIEW` can opt in via `RN_FLAG_FOCUS_RESTORE` (`0x40`).
    - When focus enters a group from outside (via spatial navigation or explicit `nextFocus*` pointing to either a child or the container itself), the Focus Manager first targets any `ACTIVE` child in that group (e.g., the currently selected device tab), otherwise restores the last focused child remembered for that `(screenType, group)`. Navigation within the same group moves normally.
-6. **Multiple `RN_FLATLIST`s on the Same Screen:**
+6. **Smooth Transitions & Horizontal FlatList Alignment:**
+   - All styled elements (`RN_TOUCHABLE_OPACITY`, `RN_VIEW`, `RN_IMAGE`, `RN_FLATLIST`, `RN_TEXT` boxes) smoothly interpolate `scale` on both focus enter **and** focus exit using `header.animDurationMs` (`0` = instant).
+   - Horizontal `RN_FLATLIST`s smoothly slide items (`scrollOffset`) when navigating and support 3 focus-anchor modes via the list's `justifyContent`: `ALIGN_START` (focused item on the left), `ALIGN_CENTER` (Freestyle Dash / Aurora style — focused item anchored in the center with previous/next items on both sides), and `ALIGN_END` (focused item on the right).
+7. **Multiple `RN_FLATLIST`s on the Same Screen:**
    - Assign distinct `dataSource` values (e.g., `RN_DATA_BDM` on row 1 and `RN_DATA_APPS` or `RN_DATA_ETH` on row 2). Each list preserves its own independent selected item and scroll position when focus moves between rows.
 
 ---

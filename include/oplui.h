@@ -23,6 +23,10 @@
 #define OPLUI_DIR_LEFT  2
 #define OPLUI_DIR_RIGHT 3
 
+// Special nextFocus* values
+#define RN_FOCUS_AUTO (-1) // Automatic spatial navigation
+#define RN_FOCUS_LOCK (-2) // Lock focus in this direction (do not move)
+
 // Node focus flags (bitmask in RNNode.focusFlags)
 #define RN_FLAG_FOCUSABLE         (1u << 0) // Node can receive directional focus
 #define RN_FLAG_INITIAL_FOCUS     (1u << 1) // Preferred initial focus (hasTVPreferredFocus)

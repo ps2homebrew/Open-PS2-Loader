@@ -233,7 +233,7 @@ class ThemeBuilder:
             info_root,  # appsInfoRoot reuses info layout
             1,  # navMode = OPLUI_NAV_HORIZONTAL
             4,  # gridColumns
-            180,  # animDurationMs
+            340,  # animDurationMs
             # Safe dialog/settings styling
             *(235, 242, 255, 255),  # dialogTextColor
             *(150, 185, 225, 255),  # dialogUiTextColor

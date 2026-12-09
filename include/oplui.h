@@ -30,6 +30,7 @@
 #define RN_FLAG_AUTO_SELECT       (1u << 3) // Device tabs: switch active device immediately on focus
 #define RN_FLAG_HIDE_DISABLED     (1u << 4) // RN_DATA_DEVICES: omit devices disabled in OPL settings
 #define RN_FLAG_HIDE_UNRECOGNIZED (1u << 5) // RN_DATA_DEVICES: omit devices not yet initialized / 0 items
+#define RN_FLAG_FOCUS_RESTORE     (1u << 6) // Container (View/FlatList): restore ACTIVE or last-focused child on entry
 
 // Node confirm actions (RNNode.action)
 typedef enum {

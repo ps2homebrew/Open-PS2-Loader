@@ -111,6 +111,9 @@ void rmDrawRoundedRect(int x, int y, int w, int h, int radius, u64 color);
 /** Queues a bordered rectangle outline to be rendered */
 void rmDrawBorderRect(int x, int y, int w, int h, int left, int right, int top, int bottom, u64 color);
 
+/** Queues a rounded bordered rectangle outline (9-slice anti-aliased corners) */
+void rmDrawRoundedBorderRect(int x, int y, int w, int h, int left, int right, int top, int bottom, int radius, u64 color);
+
 /** Sets hardware scissor clipping rectangle in virtual 640x480 coordinates */
 void rmSetScissor(int x, int y, int w, int h);
 

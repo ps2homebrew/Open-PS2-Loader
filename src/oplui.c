@@ -31,6 +31,7 @@
 #define OPLUI_STR_POOL_LEN        128
 #define OPLUI_IMAGE_CMD_SLOTS     64
 #define OPLUI_MAX_FOCUSABLES      32
+#define OPLUI_MAX_FOCUS_GROUPS    16
 #define OPLUI_TEXT_CACHE_SLOTS    32
 
 typedef enum {
@@ -57,6 +58,8 @@ typedef struct
     uint8_t dataSource;
     int16_t numColumns;
     int16_t nextFocus[4]; // OPLUI_DIR_UP / DOWN / LEFT / RIGHT
+    int16_t focusGroup;   // Enclosing container nodeIdx with RN_FLAG_FOCUS_RESTORE (or RN_DATA_DEVICES), -1 if none
+    uint8_t isActive;     // 1 if this entry is currently active (e.g. selected device tab)
     menu_list_t *boundMenu;
 } RNFocusEntry;
 
@@ -92,6 +95,7 @@ typedef struct
     uint8_t inDeviceList;
     uint8_t deviceListFlags;
     int deviceSlot;
+    int16_t focusGroup; // Current enclosing focus-restore group nodeIdx (-1 = none)
     int depth;
     uint32_t instanceCounter;
     float focusAnimT;
@@ -110,10 +114,19 @@ static int opluiLastSelectedId = -1;
 static float opluiFocusAnim = 1.0f;
 static int opluiTabsFocused = 0;
 
+typedef struct
+{
+    int16_t screenType;
+    int16_t groupId;
+    int32_t lastFocusId;
+} RNFocusGroupMem;
+
 static RNFocusEntry opluiFocusables[OPLUI_MAX_FOCUSABLES];
 static int opluiFocusableCount = 0;
 static int32_t opluiFocusedNode = -1;
 static int opluiFocusScreenType = -1;
+static RNFocusGroupMem opluiGroupMem[OPLUI_MAX_FOCUS_GROUPS];
+static int opluiGroupMemCount = 0;
 
 static char opluiClockBuf[16] = "00:00";
 static int opluiClockFrame = 0;
@@ -462,11 +475,25 @@ int opluiGetFocusedNode(void)
     return (int)opluiFocusedNode;
 }
 
+static const RNFocusEntry *rnFindFocusableById(int32_t focusId);
+static const RNFocusEntry *rnFindFocusableByNode(int16_t nodeIdx);
+static void rnRememberGroupFocus(int screenType, int16_t groupId, int32_t focusId);
+static int32_t rnResolveGroupEntry(const RNFocusEntry *cur, const RNFocusEntry *target);
+
 void opluiSetFocusedNode(int16_t nodeIdx)
 {
-    if (opluiFocusedNode != nodeIdx) {
-        opluiFocusedNode = nodeIdx;
+    const RNFocusEntry *cur = rnFindFocusableById(opluiFocusedNode);
+    const RNFocusEntry *target = rnFindFocusableByNode(nodeIdx);
+    int32_t newId = target ? rnResolveGroupEntry(cur, target) : (int32_t)nodeIdx;
+
+    if (opluiFocusedNode != newId) {
+        if (cur && cur->focusGroup >= 0)
+            rnRememberGroupFocus(opluiFocusScreenType, cur->focusGroup, cur->focusId);
+        opluiFocusedNode = newId;
         opluiFocusAnim = 0.0f;
+        const RNFocusEntry *newEntry = rnFindFocusableById(newId);
+        if (newEntry && newEntry->focusGroup >= 0)
+            rnRememberGroupFocus(opluiFocusScreenType, newEntry->focusGroup, newEntry->focusId);
     }
 }
 
@@ -475,7 +502,37 @@ void opluiResetFocus(void)
     opluiFocusableCount = 0;
     opluiFocusedNode = -1;
     opluiFocusScreenType = -1;
+    opluiGroupMemCount = 0;
     opluiTabsFocused = 0;
+}
+
+static void rnRememberGroupFocus(int screenType, int16_t groupId, int32_t focusId)
+{
+    if (groupId < 0 || focusId < 0)
+        return;
+    for (int i = 0; i < opluiGroupMemCount; i++) {
+        if (opluiGroupMem[i].screenType == (int16_t)screenType && opluiGroupMem[i].groupId == groupId) {
+            opluiGroupMem[i].lastFocusId = focusId;
+            return;
+        }
+    }
+    if (opluiGroupMemCount < OPLUI_MAX_FOCUS_GROUPS) {
+        opluiGroupMem[opluiGroupMemCount].screenType = (int16_t)screenType;
+        opluiGroupMem[opluiGroupMemCount].groupId = groupId;
+        opluiGroupMem[opluiGroupMemCount].lastFocusId = focusId;
+        opluiGroupMemCount++;
+    }
+}
+
+static int32_t rnLookupGroupFocus(int screenType, int16_t groupId)
+{
+    if (groupId < 0)
+        return -1;
+    for (int i = 0; i < opluiGroupMemCount; i++) {
+        if (opluiGroupMem[i].screenType == (int16_t)screenType && opluiGroupMem[i].groupId == groupId)
+            return opluiGroupMem[i].lastFocusId;
+    }
+    return -1;
 }
 
 static const RNFocusEntry *rnFindFocusableById(int32_t focusId)
@@ -493,10 +550,43 @@ static const RNFocusEntry *rnFindFocusableByNode(int16_t nodeIdx)
         if (opluiFocusables[i].focusId == (int32_t)nodeIdx || opluiFocusables[i].nodeIdx == nodeIdx)
             return &opluiFocusables[i];
     }
+    // Fallback: allow nextFocus* or focusTargetNode to reference a focus-restore container directly
+    for (int i = 0; i < opluiFocusableCount; i++) {
+        if (opluiFocusables[i].focusGroup == nodeIdx)
+            return &opluiFocusables[i];
+    }
     return NULL;
 }
 
-static void rnRegisterFocusableEx(int32_t focusId, int16_t nodeIdx, Clay_ElementId clayId, const RNNode *n, uint8_t extraFlags, uint8_t actionOverride, menu_list_t *boundMenu)
+static int32_t rnResolveGroupEntry(const RNFocusEntry *cur, const RNFocusEntry *target)
+{
+    if (!target)
+        return -1;
+    if (target->focusGroup < 0)
+        return target->focusId;
+    // Moving within the same focus group: keep direct spatial/explicit target
+    if (cur && cur->focusGroup == target->focusGroup)
+        return target->focusId;
+
+    // Entering a focus-restore group from outside:
+    // 1. Prefer the currently active child (e.g. selected device tab)
+    for (int i = 0; i < opluiFocusableCount; i++) {
+        if (opluiFocusables[i].focusGroup == target->focusGroup && opluiFocusables[i].isActive)
+            return opluiFocusables[i].focusId;
+    }
+
+    // 2. Otherwise restore the last focused child remembered for this (screenType, group)
+    int32_t remembered = rnLookupGroupFocus(opluiFocusScreenType, target->focusGroup);
+    if (remembered >= 0) {
+        const RNFocusEntry *remEntry = rnFindFocusableById(remembered);
+        if (remEntry && remEntry->focusGroup == target->focusGroup)
+            return remEntry->focusId;
+    }
+
+    return target->focusId;
+}
+
+static void rnRegisterFocusableEx(int32_t focusId, int16_t nodeIdx, Clay_ElementId clayId, const RNNode *n, uint8_t extraFlags, uint8_t actionOverride, menu_list_t *boundMenu, int16_t focusGroup, uint8_t isActive)
 {
     if (!n || opluiFocusableCount >= OPLUI_MAX_FOCUSABLES)
         return;
@@ -519,12 +609,14 @@ static void rnRegisterFocusableEx(int32_t focusId, int16_t nodeIdx, Clay_Element
     e->nextFocus[OPLUI_DIR_DOWN] = n->nextFocusDown;
     e->nextFocus[OPLUI_DIR_LEFT] = n->nextFocusLeft;
     e->nextFocus[OPLUI_DIR_RIGHT] = n->nextFocusRight;
+    e->focusGroup = focusGroup;
+    e->isActive = isActive;
     e->boundMenu = boundMenu;
 }
 
-static void rnRegisterFocusable(int16_t nodeIdx, Clay_ElementId clayId, const RNNode *n)
+static void rnRegisterFocusable(int16_t nodeIdx, Clay_ElementId clayId, const RNNode *n, int16_t focusGroup)
 {
-    rnRegisterFocusableEx((int32_t)nodeIdx, nodeIdx, clayId, n, 0, RN_ACTION_NONE, NULL);
+    rnRegisterFocusableEx((int32_t)nodeIdx, nodeIdx, clayId, n, 0, RN_ACTION_NONE, NULL, focusGroup, 0);
 }
 
 static void rnFinalizeFocusBounds(void)
@@ -559,6 +651,12 @@ static void rnFinalizeFocusBounds(void)
             opluiFocusedNode = opluiFocusables[0].focusId;
         else
             opluiFocusedNode = -1;
+    }
+
+    if (opluiFocusedNode >= 0) {
+        const RNFocusEntry *cur = rnFindFocusableById(opluiFocusedNode);
+        if (cur && cur->focusGroup >= 0)
+            rnRememberGroupFocus(opluiFocusScreenType, cur->focusGroup, cur->focusId);
     }
 }
 
@@ -607,10 +705,18 @@ int opluiMoveFocus(int dir)
     int16_t explicitTarget = cur->nextFocus[dir];
     if (explicitTarget >= 0) {
         const RNFocusEntry *target = rnFindFocusableByNode(explicitTarget);
-        if (target && target->focusId != cur->focusId) {
-            opluiFocusedNode = target->focusId;
-            opluiFocusAnim = 0.0f;
-            return 1;
+        if (target) {
+            int32_t resolvedId = rnResolveGroupEntry(cur, target);
+            if (resolvedId >= 0 && resolvedId != cur->focusId) {
+                if (cur->focusGroup >= 0)
+                    rnRememberGroupFocus(opluiFocusScreenType, cur->focusGroup, cur->focusId);
+                opluiFocusedNode = resolvedId;
+                opluiFocusAnim = 0.0f;
+                const RNFocusEntry *newEntry = rnFindFocusableById(resolvedId);
+                if (newEntry && newEntry->focusGroup >= 0)
+                    rnRememberGroupFocus(opluiFocusScreenType, newEntry->focusGroup, newEntry->focusId);
+                return 1;
+            }
         }
     }
 
@@ -688,9 +794,18 @@ int opluiMoveFocus(int dir)
     }
 
     if (bestFocusId >= 0) {
-        opluiFocusedNode = bestFocusId;
-        opluiFocusAnim = 0.0f;
-        return 1;
+        const RNFocusEntry *bestEntry = rnFindFocusableById(bestFocusId);
+        int32_t resolvedId = bestEntry ? rnResolveGroupEntry(cur, bestEntry) : bestFocusId;
+        if (resolvedId >= 0 && resolvedId != cur->focusId) {
+            if (cur->focusGroup >= 0)
+                rnRememberGroupFocus(opluiFocusScreenType, cur->focusGroup, cur->focusId);
+            opluiFocusedNode = resolvedId;
+            opluiFocusAnim = 0.0f;
+            const RNFocusEntry *newEntry = rnFindFocusableById(resolvedId);
+            if (newEntry && newEntry->focusGroup >= 0)
+                rnRememberGroupFocus(opluiFocusScreenType, newEntry->focusGroup, newEntry->focusId);
+            return 1;
+        }
     }
     return 0;
 }
@@ -1353,6 +1468,8 @@ static void rnEmitNode(RNRenderCtx *ctx, int16_t nodeIdx)
             uint8_t savedInDev = ctx->inDeviceList;
             uint8_t savedDevFlags = ctx->deviceListFlags;
             int savedDevSlot = ctx->deviceSlot;
+            int16_t savedGroup = ctx->focusGroup;
+            ctx->focusGroup = nodeIdx;
 
             decl.layout.layoutDirection = n->horizontal ? CLAY_LEFT_TO_RIGHT : CLAY_TOP_TO_BOTTOM;
             CLAY(CLAY_IDI("RNDevList", instId), decl) {
@@ -1389,6 +1506,7 @@ static void rnEmitNode(RNRenderCtx *ctx, int16_t nodeIdx)
             ctx->inDeviceList = savedInDev;
             ctx->deviceListFlags = savedDevFlags;
             ctx->deviceSlot = savedDevSlot;
+            ctx->focusGroup = savedGroup;
             ctx->depth--;
             return;
         }
@@ -1417,7 +1535,7 @@ static void rnEmitNode(RNRenderCtx *ctx, int16_t nodeIdx)
 
         if (cols > 1 && !n->horizontal) {
             Clay_ElementId gridId = CLAY_IDI("RNFlatGrid", instId);
-            rnRegisterFocusable(nodeIdx, gridId, n);
+            rnRegisterFocusable(nodeIdx, gridId, n, ctx->focusGroup);
             decl.layout.layoutDirection = CLAY_TOP_TO_BOTTOM;
             CLAY(gridId, decl) {
                 int count = 0;
@@ -1446,7 +1564,7 @@ static void rnEmitNode(RNRenderCtx *ctx, int16_t nodeIdx)
             }
         } else {
             Clay_ElementId listId = CLAY_IDI("RNFlatList", instId);
-            rnRegisterFocusable(nodeIdx, listId, n);
+            rnRegisterFocusable(nodeIdx, listId, n, ctx->focusGroup);
             decl.layout.layoutDirection = n->horizontal ? CLAY_LEFT_TO_RIGHT : CLAY_TOP_TO_BOTTOM;
             CLAY(listId, decl) {
                 int count = 0;
@@ -1482,20 +1600,24 @@ static void rnEmitNode(RNRenderCtx *ctx, int16_t nodeIdx)
             int32_t tabFocusId = 10000 + (int32_t)nodeIdx * 16 + ctx->deviceSlot;
             uint8_t act = (n->action != RN_ACTION_NONE) ? n->action : RN_ACTION_SELECT_DEVICE;
             uint8_t extra = RN_FLAG_FOCUSABLE | (ctx->deviceListFlags & RN_FLAG_AUTO_SELECT);
-            rnRegisterFocusableEx(tabFocusId, nodeIdx, touchId, n, extra, act, ctx->menu);
+            uint8_t isAct = (ctx->menu == ctx->selectedMenu) ? 1 : 0;
+            rnRegisterFocusableEx(tabFocusId, nodeIdx, touchId, n, extra, act, ctx->menu, ctx->focusGroup, isAct);
             if (tabFocusId == opluiFocusedNode)
                 myState = RN_STATE_FOCUS;
         } else if (!ctx->inFlatList) {
             menu_list_t *bound = NULL;
+            uint8_t isAct = 0;
             myState = RN_STATE_NORMAL;
             if (n->action == RN_ACTION_SELECT_DEVICE && n->dataSource != RN_DATA_CURRENT_MENU) {
                 bound = opluiResolveFlatListMenu(ctx->selectedMenu ? ctx->selectedMenu : ctx->menu, n->dataSource);
-                if (bound == ctx->selectedMenu)
+                if (bound == ctx->selectedMenu) {
                     myState = RN_STATE_ACTIVE;
-                else if (!bound || !bound->item || !bound->item->visible || !rnIsDeviceRecognized(bound))
+                    isAct = 1;
+                } else if (!bound || !bound->item || !bound->item->visible || !rnIsDeviceRecognized(bound)) {
                     myState = RN_STATE_DISABLED;
+                }
             }
-            rnRegisterFocusableEx((int32_t)nodeIdx, nodeIdx, touchId, n, RN_FLAG_FOCUSABLE, RN_ACTION_NONE, bound);
+            rnRegisterFocusableEx((int32_t)nodeIdx, nodeIdx, touchId, n, RN_FLAG_FOCUSABLE, RN_ACTION_NONE, bound, ctx->focusGroup, isAct);
             if ((int32_t)nodeIdx == opluiFocusedNode)
                 myState = RN_STATE_FOCUS;
         }
@@ -1509,10 +1631,14 @@ static void rnEmitNode(RNRenderCtx *ctx, int16_t nodeIdx)
         ctx->visualState = savedState;
     } else {
         // RN_VIEW: pure layout/visual container (never focusable; inherits parent visual state)
+        int16_t savedGroup = ctx->focusGroup;
+        if (n->focusFlags & RN_FLAG_FOCUS_RESTORE)
+            ctx->focusGroup = nodeIdx;
         Clay_ElementId viewId = CLAY_IDI("RNView", instId);
         CLAY(viewId, decl) {
             rnEmitChildren(ctx, n->firstChild);
         }
+        ctx->focusGroup = savedGroup;
     }
 
     ctx->depth--;
@@ -1536,7 +1662,7 @@ static void rnExecuteRenderCommands(Clay_RenderCommandArray commands)
                 if (cmd->renderData.rectangle.backgroundColor.a > 0.0f) {
                     u64 col = rnClayColorToGS(cmd->renderData.rectangle.backgroundColor);
                     int rawR = (int)cmd->renderData.rectangle.cornerRadius.topLeft;
-                    int r = (rawR >= 1000) ? rnResolveRadius(w, h, (uint8_t)(rawR - 1000), 1) : rnResolveRadius(w, h, (uint8_t)rawR, 0);
+                    int r = (rawR >= 1000) ? rnResolveRadius((int)(box.width + 0.5f), h, (uint8_t)(rawR - 1000), 1) : rnResolveRadius((int)(box.width + 0.5f), h, (uint8_t)rawR, 0);
                     if (r > 1)
                         rmDrawRoundedRect(x, y, w, h, r, col);
                     else
@@ -1550,7 +1676,12 @@ static void rnExecuteRenderCommands(Clay_RenderCommandArray commands)
                     u64 col = rnClayColorToGS(b->color);
                     int bL = (b->width.left > 0) ? ((rnLogicalToRmX((float)b->width.left) > 0) ? rnLogicalToRmX((float)b->width.left) : 1) : 0;
                     int bR = (b->width.right > 0) ? ((rnLogicalToRmX((float)b->width.right) > 0) ? rnLogicalToRmX((float)b->width.right) : 1) : 0;
-                    rmDrawBorderRect(x, y, w, h, bL, bR, b->width.top, b->width.bottom, col);
+                    int rawR = (int)b->cornerRadius.topLeft;
+                    int r = (rawR >= 1000) ? rnResolveRadius((int)(box.width + 0.5f), h, (uint8_t)(rawR - 1000), 1) : rnResolveRadius((int)(box.width + 0.5f), h, (uint8_t)rawR, 0);
+                    if (r > 1)
+                        rmDrawRoundedBorderRect(x, y, w, h, bL, bR, b->width.top, b->width.bottom, r, col);
+                    else
+                        rmDrawBorderRect(x, y, w, h, bL, bR, b->width.top, b->width.bottom, col);
                 }
                 break;
             }
@@ -1641,6 +1772,7 @@ void opluiRenderScreen(int screenType, menu_list_t *selectedMenu, config_set_t *
     ctx.item = selectedMenu->item->current;
     ctx.itemConfig = itemConfig;
     ctx.visualState = RN_STATE_NORMAL;
+    ctx.focusGroup = -1;
     ctx.depth = 0;
     ctx.instanceCounter = 1;
     ctx.focusAnimT = rnEaseOut(opluiFocusAnim);

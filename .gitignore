@@ -54,3 +54,6 @@ lng/lang_*.lng
 src/lang_internal.c
 include/lang_autogen.h
 tmp/
+
+# Local OPL-UI planning notes
+notes/OPLUI_ROADMAP.md

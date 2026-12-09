@@ -59,6 +59,7 @@ FLAG_HORIZ_MENU = 1 << 2
 FLAG_AUTO_SELECT = 1 << 3
 FLAG_HIDE_DISABLED = 1 << 4
 FLAG_HIDE_UNRECOGNIZED = 1 << 5
+FLAG_FOCUS_RESTORE = 1 << 6
 
 ACT_NONE = 0
 ACT_RUN_GAME = 1
@@ -95,6 +96,11 @@ class ThemeBuilder:
         self.strings.extend(s.encode("utf-8") + b"\x00")
         self._str_map[s] = off
         return off
+
+    def add_image(self, path: str) -> int:
+        idx = len(self.images)
+        self.images.append(self.add_str(path))
+        return idx
 
     def add_style(
         self,
@@ -266,6 +272,13 @@ class ThemeBuilder:
 def build_demo_theme() -> bytes:
     tb = ThemeBuilder()
 
+    # --- Built-in PS2 Button Icons (resolved via OPL internal textures) ---
+    img_cross = tb.add_image("cross")
+    img_square = tb.add_image("square")
+    img_triangle = tb.add_image("triangle")
+    img_select = tb.add_image("select")
+    img_circle = tb.add_image("circle")
+
     # --- Shared Colors ---
     C_CYAN = (56, 214, 255, 255)
     C_WHITE = (245, 248, 255, 255)
@@ -296,23 +309,31 @@ def build_demo_theme() -> bytes:
 
     s_pill = tb.add_style(
         height=34, hUnit=UNIT_PX, flexDir=FLEX_ROW, align=ALIGN_CENTER,
-        pad=(6, 12, 6, 12), gap=6, radius=10,
+        pad=(6, 12, 6, 12), gap=6, radius=5,
         bg=C_PILL_BG, border=(1, 1, 1, 1), borderCol=C_BORDER_SUB,
     )
     s_pill_active = tb.add_style(
         height=34, hUnit=UNIT_PX, flexDir=FLEX_ROW, align=ALIGN_CENTER,
-        pad=(6, 12, 6, 12), gap=6, radius=10,
+        pad=(6, 12, 6, 12), gap=6, radius=5,
         bg=(22, 48, 76, 230), border=(2, 2, 2, 2), borderCol=(56, 170, 220, 210),
     )
     s_pill_focus = tb.add_style(
         height=34, hUnit=UNIT_PX, flexDir=FLEX_ROW, align=ALIGN_CENTER,
-        pad=(6, 12, 6, 12), gap=6, radius=10, scale=1.05,
+        pad=(6, 12, 6, 12), gap=6, radius=5, scale=1.05,
         bg=C_PILL_FOCUS, border=(2, 2, 2, 2), borderCol=C_CYAN,
     )
     s_pill_disabled = tb.add_style(
         height=34, hUnit=UNIT_PX, flexDir=FLEX_ROW, align=ALIGN_CENTER,
-        pad=(6, 12, 6, 12), gap=6, radius=10, opacity=120,
+        pad=(6, 12, 6, 12), gap=6, radius=5, opacity=120,
         bg=(16, 20, 30, 160), border=(1, 1, 1, 1), borderCol=(50, 60, 80, 120),
+    )
+    s_btn_icon = tb.add_style(
+        width=18, height=18, wUnit=UNIT_PX, hUnit=UNIT_PX,
+        resize=RESIZE_CONTAIN,
+    )
+    s_btn_icon_wide = tb.add_style(
+        width=28, height=16, wUnit=UNIT_PX, hUnit=UNIT_PX,
+        resize=RESIZE_CONTAIN,
     )
     s_dev_list = tb.add_style(
         height=36, hUnit=UNIT_PX, flexDir=FLEX_ROW, align=ALIGN_CENTER, gap=8,
@@ -322,11 +343,12 @@ def build_demo_theme() -> bytes:
     s_txt_focus = tb.add_style(color=C_CYAN, lineHeight=18, numberOfLines=1)
     s_txt_disabled = tb.add_style(color=(110, 125, 145, 200), lineHeight=18, numberOfLines=1)
     s_txt_muted = tb.add_style(color=C_MUTED, lineHeight=16, numberOfLines=1)
+    s_clock = tb.add_style(color=C_MUTED, lineHeight=16, numberOfLines=1, pad=(0, 12, 0, 4))
     s_txt_wrap = tb.add_style(color=C_WHITE, lineHeight=18, numberOfLines=0)
 
     s_hero = tb.add_style(
         width=100, wUnit=UNIT_PCT, flexDir=FLEX_COL,
-        pad=(12, 16, 12, 16), gap=4, radius=12,
+        pad=(12, 16, 12, 16), gap=4, radius=6,
         bg=C_GLASS, border=(1, 1, 1, 1), borderCol=C_BORDER_SUB,
     )
 
@@ -335,21 +357,26 @@ def build_demo_theme() -> bytes:
         flexDir=FLEX_ROW, align=ALIGN_CENTER, gap=14,
         pad=(10, 6, 10, 6),
     )
+    # Native 9-slice anti-aliased rounded borders (transparent background)
     s_card = tb.add_style(
-        width=116, height=166, wUnit=UNIT_PX, hUnit=UNIT_PX,
+        width=110, height=156, wUnit=UNIT_PX, hUnit=UNIT_PX,
         flexDir=FLEX_COL, justify=ALIGN_CENTER, align=ALIGN_CENTER,
-        pad=(4, 4, 4, 4), radius=10,
-        bg=(18, 24, 38, 215), border=(1, 1, 1, 1), borderCol=C_BORDER_SUB,
+        pad=(1, 1, 1, 1), radius=8,
+        bg=(0, 0, 0, 0), border=(1, 1, 1, 1), borderCol=(120, 150, 190, 65),
     )
     s_card_focus = tb.add_style(
-        width=116, height=166, wUnit=UNIT_PX, hUnit=UNIT_PX,
+        width=112.8, height=158.8, wUnit=UNIT_PX, hUnit=UNIT_PX,
         flexDir=FLEX_COL, justify=ALIGN_CENTER, align=ALIGN_CENTER,
-        pad=(4, 4, 4, 4), radius=10, scale=1.08,
-        bg=(24, 52, 82, 240), border=(3, 3, 3, 3), borderCol=C_CYAN,
+        pad=(3, 3, 3, 3), radius=10, scale=1.25,
+        bg=(0, 0, 0, 0), border=(3, 3, 3, 3), borderCol=C_CYAN,
     )
     s_cover_img = tb.add_style(
-        width=106, height=154, wUnit=UNIT_PX, hUnit=UNIT_PX,
-        resize=RESIZE_CONTAIN, radius=7,
+        width=108, height=154, wUnit=UNIT_PX, hUnit=UNIT_PX,
+        resize=RESIZE_STRETCH, radius=7,
+    )
+    s_cover_img_focus = tb.add_style(
+        width=108, height=154, wUnit=UNIT_PX, hUnit=UNIT_PX,
+        scale=1.25, resize=RESIZE_STRETCH, radius=7,
     )
 
     s_bottom_bar = tb.add_style(
@@ -357,31 +384,41 @@ def build_demo_theme() -> bytes:
         flexDir=FLEX_ROW, justify=ALIGN_CENTER, align=ALIGN_CENTER, gap=12,
     )
 
-    # --- Info Screen Styles ---
-    s_info_scrim = tb.add_style(
-        pos=POS_ABS, top=0, left=0, width=100, height=100,
-        wUnit=UNIT_PCT, hUnit=UNIT_PCT, bg=(8, 12, 20, 210), zIndex=-1,
-    )
+    # --- Info Screen Styles (matching gamelist styling) ---
     s_info_top = tb.add_style(
-        width=100, height=224, wUnit=UNIT_PCT, hUnit=UNIT_PX,
-        flexDir=FLEX_ROW, gap=18, pad=(12, 14, 12, 14), radius=12,
+        width=100, wUnit=UNIT_PCT, hUnit=UNIT_AUTO,
+        flexDir=FLEX_ROW, align=ALIGN_START, gap=18, pad=(12, 16, 12, 16), radius=6,
         bg=C_GLASS, border=(1, 1, 1, 1), borderCol=C_BORDER_SUB,
     )
+    s_info_left = tb.add_style(
+        flexDir=FLEX_COL, align=ALIGN_CENTER, gap=6,
+    )
+    s_info_cover_frame = tb.add_style(
+        width=126, height=178, wUnit=UNIT_PX, hUnit=UNIT_PX,
+        flexDir=FLEX_COL, justify=ALIGN_CENTER, align=ALIGN_CENTER,
+        pad=(1, 1, 1, 1), radius=8,
+        bg=(0, 0, 0, 0), border=(1, 1, 1, 1), borderCol=(120, 150, 190, 65),
+    )
     s_info_cover = tb.add_style(
-        width=136, height=196, wUnit=UNIT_PX, hUnit=UNIT_PX,
-        resize=RESIZE_CONTAIN, radius=8,
+        width=124, height=176, wUnit=UNIT_PX, hUnit=UNIT_PX,
+        resize=RESIZE_STRETCH, radius=7,
     )
     s_info_meta = tb.add_style(
-        flex=1.0, height=100, hUnit=UNIT_PCT,
-        flexDir=FLEX_COL, gap=6,
+        flex=1.0, hUnit=UNIT_AUTO,
+        flexDir=FLEX_COL, gap=4,
+    )
+    s_info_row = tb.add_style(
+        width=100, wUnit=UNIT_PCT, hUnit=UNIT_AUTO,
+        flexDir=FLEX_ROW, align=ALIGN_CENTER, gap=6,
     )
     s_info_screens = tb.add_style(
         width=100, flex=1.0, wUnit=UNIT_PCT,
         flexDir=FLEX_ROW, justify=ALIGN_CENTER, align=ALIGN_CENTER, gap=22,
     )
     s_scr_box = tb.add_style(
-        width=220, height=150, wUnit=UNIT_PX, hUnit=UNIT_PX,
-        resize=RESIZE_CONTAIN, radius=8,
+        width=210, height=140, wUnit=UNIT_PX, hUnit=UNIT_PX,
+        resize=RESIZE_CONTAIN, radius=5,
+        border=(1, 1, 1, 1), borderCol=C_BORDER_SUB,
     )
 
     # ================= MAIN SCREEN TREE =================
@@ -411,21 +448,12 @@ def build_demo_theme() -> bytes:
         horizontal=1,
         windowSize=8,
         styleIdx=s_dev_list,
-        focusFlags=FLAG_HIDE_DISABLED,
+        focusFlags=FLAG_HIDE_DISABLED | FLAG_FOCUS_RESTORE,
         dataSource=DATA_DEVICES,
         children=[n_tab_item],
     )
 
     n_top_spacer = tb.add_node(RN_VIEW, styleIdx=s_spacer)
-
-    n_btn_info_t = tb.add_node(RN_TEXT, textSource=TXT_STATIC, text="Info", styleIdx=s_txt_normal, focusStyleIdx=s_txt_focus)
-    n_btn_info = tb.add_node(
-        RN_TOUCHABLE_OPACITY,
-        styleIdx=s_pill,
-        focusStyleIdx=s_pill_focus,
-        action=ACT_OPEN_INFO,
-        children=[n_btn_info_t],
-    )
 
     n_btn_set_t = tb.add_node(RN_TEXT, textSource=TXT_STATIC, text="Settings", styleIdx=s_txt_normal, focusStyleIdx=s_txt_focus)
     n_btn_set = tb.add_node(
@@ -436,12 +464,12 @@ def build_demo_theme() -> bytes:
         children=[n_btn_set_t],
     )
 
-    n_clock = tb.add_node(RN_TEXT, textSource=TXT_CLOCK, styleIdx=s_txt_muted)
+    n_clock = tb.add_node(RN_TEXT, textSource=TXT_CLOCK, styleIdx=s_clock)
 
     n_topbar = tb.add_node(
         RN_VIEW,
         styleIdx=s_topbar,
-        children=[n_tabs, n_top_spacer, n_btn_info, n_btn_set, n_clock],
+        children=[n_tabs, n_top_spacer, n_btn_set, n_clock],
     )
 
     # Hero selected game info (purely visual RN_VIEW — never focusable)
@@ -450,24 +478,25 @@ def build_demo_theme() -> bytes:
     n_hero = tb.add_node(RN_VIEW, styleIdx=s_hero, children=[n_hero_title, n_hero_id])
 
     # Bottom Quick-Action buttons (TouchableOpacity — built first so carousel can set nextDown=n_b_play)
-    def make_action_btn(label: str, action: int) -> int:
+    def make_action_btn(label: str, action: int, icon_idx: int, icon_style: int = s_btn_icon) -> int:
+        ic = tb.add_node(RN_IMAGE, imageSource=IMG_THEME, imageIdx=icon_idx, styleIdx=icon_style)
         t = tb.add_node(RN_TEXT, textSource=TXT_STATIC, text=label, styleIdx=s_txt_normal, focusStyleIdx=s_txt_focus)
         return tb.add_node(
             RN_TOUCHABLE_OPACITY,
             styleIdx=s_pill,
             focusStyleIdx=s_pill_focus,
             action=action,
-            children=[t],
+            children=[ic, t],
         )
 
-    n_b_play = make_action_btn("Play", ACT_RUN_GAME)
-    n_b_info = make_action_btn("Details", ACT_OPEN_INFO)
-    n_b_opts = make_action_btn("Options", ACT_OPEN_OPTIONS)
-    n_b_refr = make_action_btn("Refresh", ACT_REFRESH)
+    n_b_play = make_action_btn("Play", ACT_RUN_GAME, img_cross)
+    n_b_info = make_action_btn("Details", ACT_OPEN_INFO, img_square)
+    n_b_opts = make_action_btn("Options", ACT_OPEN_OPTIONS, img_triangle)
+    n_b_refr = make_action_btn("Refresh", ACT_REFRESH, img_select, s_btn_icon_wide)
     n_bottom = tb.add_node(RN_VIEW, styleIdx=s_bottom_bar, children=[n_b_play, n_b_info, n_b_opts, n_b_refr])
 
     # Horizontal Games Carousel (RN_FLATLIST with RN_TOUCHABLE_OPACITY item cards) — starts with initial focus
-    n_card_cov = tb.add_node(RN_IMAGE, imageSource=IMG_COVER, styleIdx=s_cover_img)
+    n_card_cov = tb.add_node(RN_IMAGE, imageSource=IMG_COVER, styleIdx=s_cover_img, focusStyleIdx=s_cover_img_focus)
     n_card = tb.add_node(RN_TOUCHABLE_OPACITY, styleIdx=s_card, focusStyleIdx=s_card_focus, children=[n_card_cov])
     n_carousel = tb.add_node(
         RN_FLATLIST,
@@ -476,6 +505,7 @@ def build_demo_theme() -> bytes:
         styleIdx=s_carousel,
         focusFlags=FLAG_FOCUSABLE | FLAG_INITIAL,
         dataSource=DATA_CURRENT,
+        nextUp=n_tabs,
         nextDown=n_b_play,
         children=[n_card],
     )
@@ -488,23 +518,47 @@ def build_demo_theme() -> bytes:
 
     # ================= INFO SCREEN TREE =================
     i_bg = tb.add_node(RN_IMAGE, imageSource=IMG_BG, styleIdx=s_bg_img)
-    i_scrim = tb.add_node(RN_VIEW, styleIdx=s_info_scrim)
+    i_scrim = tb.add_node(RN_VIEW, styleIdx=s_bg_scrim)
 
     i_cov = tb.add_node(RN_IMAGE, imageSource=IMG_COVER, styleIdx=s_info_cover)
-    i_title = tb.add_node(RN_TEXT, textSource=TXT_SEL_TITLE, styleIdx=s_txt_focus)
+    i_cov_frame = tb.add_node(RN_VIEW, styleIdx=s_info_cover_frame, children=[i_cov])
     i_id = tb.add_node(RN_TEXT, textSource=TXT_SEL_ID, styleIdx=s_txt_muted)
-    i_genre = tb.add_node(RN_TEXT, textSource=TXT_GAME_ATTR, text="Genre", styleIdx=s_txt_normal)
-    i_dev = tb.add_node(RN_TEXT, textSource=TXT_GAME_ATTR, text="Developer", styleIdx=s_txt_muted)
+    i_left = tb.add_node(RN_VIEW, styleIdx=s_info_left, children=[i_cov_frame, i_id])
+
+    def make_meta_row(label: str, key: str, suffix: str = "") -> int:
+        lbl = tb.add_node(RN_TEXT, textSource=TXT_STATIC, text=label, styleIdx=s_txt_muted)
+        val = tb.add_node(RN_TEXT, textSource=TXT_GAME_ATTR, text=key, styleIdx=s_txt_normal)
+        kids = [lbl, val]
+        if suffix:
+            kids.append(tb.add_node(RN_TEXT, textSource=TXT_STATIC, text=suffix, styleIdx=s_txt_muted))
+        return tb.add_node(RN_VIEW, styleIdx=s_info_row, children=kids)
+
+    i_title = tb.add_node(RN_TEXT, textSource=TXT_SEL_TITLE, styleIdx=s_txt_focus)
+    i_genre = make_meta_row("Genre:", "Genre")
+    i_release = make_meta_row("Release:", "Release")
+    i_dev = make_meta_row("Developer:", "Developer")
+    i_size = make_meta_row("Size:", "#Size", "MiB")
+    i_desc_lbl = tb.add_node(RN_TEXT, textSource=TXT_STATIC, text="Description:", styleIdx=s_txt_muted)
     i_desc = tb.add_node(RN_TEXT, textSource=TXT_GAME_ATTR, text="Description", styleIdx=s_txt_wrap)
-    i_meta = tb.add_node(RN_VIEW, styleIdx=s_info_meta, children=[i_title, i_id, i_genre, i_dev, i_desc])
-    i_top = tb.add_node(RN_VIEW, styleIdx=s_info_top, children=[i_cov, i_meta])
+    i_meta = tb.add_node(
+        RN_VIEW,
+        styleIdx=s_info_meta,
+        children=[i_title, i_genre, i_release, i_dev, i_size, i_desc_lbl, i_desc],
+    )
+    i_top = tb.add_node(RN_VIEW, styleIdx=s_info_top, children=[i_left, i_meta])
 
     i_scr1 = tb.add_node(RN_IMAGE, imageSource=IMG_SCR, styleIdx=s_scr_box)
     i_scr2 = tb.add_node(RN_IMAGE, imageSource=IMG_SCR2, styleIdx=s_scr_box)
     i_screens = tb.add_node(RN_VIEW, styleIdx=s_info_screens, children=[i_scr1, i_scr2])
 
-    i_hint = tb.add_node(RN_TEXT, textSource=TXT_STATIC, text="X Run   |   O Back", styleIdx=s_txt_muted)
-    i_footer = tb.add_node(RN_VIEW, styleIdx=s_bottom_bar, children=[i_hint])
+    def make_hint_pill(label: str, icon_idx: int) -> int:
+        ic = tb.add_node(RN_IMAGE, imageSource=IMG_THEME, imageIdx=icon_idx, styleIdx=s_btn_icon)
+        t = tb.add_node(RN_TEXT, textSource=TXT_STATIC, text=label, styleIdx=s_txt_normal)
+        return tb.add_node(RN_VIEW, styleIdx=s_pill, children=[ic, t])
+
+    i_h_run = make_hint_pill("Run", img_cross)
+    i_h_back = make_hint_pill("Back", img_circle)
+    i_footer = tb.add_node(RN_VIEW, styleIdx=s_bottom_bar, children=[i_h_run, i_h_back])
 
     info_root = tb.add_node(
         RN_VIEW,

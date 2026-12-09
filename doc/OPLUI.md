@@ -85,7 +85,7 @@ All multi-byte integers and floats are **little-endian** (PS2 MIPS R5900), packe
 | `nextSibling` | `int16_t` | Next sibling node index (`-1` = none) |
 | `activeStyleIdx` | `int16_t` | Active-without-focus `RNStyle[]` index (e.g., active device tab while browsing games; `-1` = none) |
 | `textOffset` | `uint32_t` | Offset in `stringTable` for static text or attribute key |
-| `focusFlags` | `uint8_t` | Bitmask: `0x01`=`FOCUSABLE`, `0x02`=`INITIAL_FOCUS`, `0x04`=`HORIZONTAL_MENU`, `0x08`=`AUTO_SELECT`, `0x10`=`HIDE_DISABLED`, `0x20`=`HIDE_UNRECOGNIZED` |
+| `focusFlags` | `uint8_t` | Bitmask: `0x01`=`FOCUSABLE`, `0x02`=`INITIAL_FOCUS`, `0x04`=`HORIZONTAL_MENU`, `0x08`=`AUTO_SELECT`, `0x10`=`HIDE_DISABLED`, `0x20`=`HIDE_UNRECOGNIZED`, `0x40`=`FOCUS_RESTORE` |
 | `action` | `uint8_t` | Action on confirm button (see table below) |
 | `dataSource` | `uint8_t` | For `RN_FLATLIST` / `SELECT_DEVICE`: `0`=CurrentMenu, `1`=BDM(USB), `2`=ETH(SMB), `3`=HDD, `4`=APPS, `5`=Devices (dynamic tabs) |
 | `activeOpacity` | `uint8_t` | `RN_TOUCHABLE_OPACITY` press opacity (`0` or `255` = no fade) |
@@ -150,7 +150,10 @@ OPL-UI includes a lightweight TV-style Focus Manager (max `32` focusable nodes p
 4. **Target Resolution (2 layers):**
    - **Explicit:** If `nextFocusUp/Down/Left/Right >= 0`, jump directly to that `nodeIdx`.
    - **Automatic Spatial Navigation (`-1`):** Uses Clay's computed bounding boxes `(x, y, w, h)` with span-aware perpendicular distance (`perp = 0` when aligned within a wide candidate's `[x, x+w]` or `[y, y+h]` span) and edge-to-edge primary distance (`score = primaryDist + 4.0 * perpDist`), ensuring wide lists/carousels are never skipped.
-5. **Multiple `RN_FLATLIST`s on the Same Screen:**
+5. **Focus Groups & Restoration (`RN_FLAG_FOCUS_RESTORE`):**
+   - `RN_FLATLIST` with `RN_DATA_DEVICES` automatically acts as a focus-restore group, and any `RN_VIEW` can opt in via `RN_FLAG_FOCUS_RESTORE` (`0x40`).
+   - When focus enters a group from outside (via spatial navigation or explicit `nextFocus*` pointing to either a child or the container itself), the Focus Manager first targets any `ACTIVE` child in that group (e.g., the currently selected device tab), otherwise restores the last focused child remembered for that `(screenType, group)`. Navigation within the same group moves normally.
+6. **Multiple `RN_FLATLIST`s on the Same Screen:**
    - Assign distinct `dataSource` values (e.g., `RN_DATA_BDM` on row 1 and `RN_DATA_APPS` or `RN_DATA_ETH` on row 2). Each list preserves its own independent selected item and scroll position when focus moves between rows.
 
 ---

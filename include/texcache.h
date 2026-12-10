@@ -74,4 +74,8 @@ GSTEXTURE *cacheGetTextureEx(image_cache_t *cache, item_list_t *list, int *cache
 /// Applies anti-aliased transparent rounded corners to a texture in RAM (converts CT24/T8/T4 to CT32 if needed).
 void cacheRoundTextureCorners(GSTEXTURE *texture, int radius);
 
+/// Optimizes a loaded texture in RAM (before VRAM upload): downscales only if larger than maxW/maxH,
+/// optionally bakes rounded corners, and optionally converts opaque textures to 16-bit CT16.
+void cacheOptimizeTexture(GSTEXTURE *texture, int maxW, int maxH, int use16Bit, int cornerRadius);
+
 #endif

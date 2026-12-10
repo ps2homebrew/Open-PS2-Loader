@@ -230,7 +230,23 @@ void cacheRoundTextureCorners(GSTEXTURE *texture, int radius)
         rmInvalidateTexture(texture);
 }
 
-static void cacheOptimizeTexture(GSTEXTURE *texture, int maxW, int maxH, int use16Bit, int cornerRadius)
+/// Returns 1 if a CT32 texture contains any transparent/semi-transparent pixel (GS alpha < 0x7E out of 0x80).
+static int texHasTransparency(const GSTEXTURE *texture)
+{
+    if (!texture || !texture->Mem || texture->PSM != GS_PSM_CT32)
+        return 0;
+
+    unsigned char *px = (unsigned char *)texture->Mem;
+    int count = texture->Width * texture->Height;
+    int i;
+    for (i = 0; i < count; i++) {
+        if (px[4 * i + 3] < 0x7E)
+            return 1;
+    }
+    return 0;
+}
+
+void cacheOptimizeTexture(GSTEXTURE *texture, int maxW, int maxH, int use16Bit, int cornerRadius)
 {
     if (!texture || !texture->Mem)
         return;
@@ -250,7 +266,7 @@ static void cacheOptimizeTexture(GSTEXTURE *texture, int maxW, int maxH, int use
         return; // already synced
     }
 
-    if (use16Bit)
+    if (use16Bit && !texHasTransparency(texture))
         texConvertToCT16(texture);
 
     size_t texSize = gsKit_texture_size_ee(texture->Width, texture->Height, texture->PSM);

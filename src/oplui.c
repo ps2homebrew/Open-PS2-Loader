@@ -1066,6 +1066,59 @@ static const char *rnArtSuffix(uint8_t imgSource)
     }
 }
 
+// Computes the maximum physical render dimensions (in 640x480 renderman space) that an RN_IMAGE node can occupy
+// across all of its applicable visual states (normal, focus, active, disabled, unrecognized).
+static void rnAccumulateImageTargetSize(const RNThemeData *td, const RNNode *n, int *outMaxW, int *outMaxH)
+{
+    if (!td || !td->styles || !n)
+        return;
+
+    const int16_t styleIds[5] = {
+        n->styleIdx, n->focusStyleIdx, n->activeStyleIdx, n->disabledStyleIdx, n->unrecognizedStyleIdx};
+
+    for (int k = 0; k < 5; k++) {
+        int16_t sidx = styleIds[k];
+        if (sidx < 0 || sidx >= (int16_t)td->header.styleCount)
+            continue;
+        const RNStyle *st = &td->styles[sidx];
+        if (st->display == RN_DISPLAY_NONE)
+            continue;
+
+        float sc = (st->scale > 0.01f) ? st->scale : 1.0f;
+        int w = 0;
+        int h = 0;
+
+        if (st->widthUnit == RN_UNIT_PX && st->width > 0.0f)
+            w = (int)ceilf(st->width * sc);
+        else if (st->widthUnit == RN_UNIT_PERCENT && st->width > 0.0f)
+            w = (int)ceilf((st->width / 100.0f) * 640.0f * sc);
+        else
+            w = 640; // Auto / flex: keep full framebuffer width cap
+
+        if (st->heightUnit == RN_UNIT_PX && st->height > 0.0f)
+            h = (int)ceilf(st->height * sc);
+        else if (st->heightUnit == RN_UNIT_PERCENT && st->height > 0.0f)
+            h = (int)ceilf((st->height / 100.0f) * 480.0f * sc);
+        else
+            h = 480; // Auto / flex: keep full framebuffer height cap
+
+        if (w > 640)
+            w = 640;
+        if (h > 480)
+            h = 480;
+        // Round up to even pixel count for clean GS alignment
+        if (w > 0)
+            w = (w + 1) & ~1;
+        if (h > 0)
+            h = (h + 1) & ~1;
+
+        if (w > *outMaxW)
+            *outMaxW = w;
+        if (h > *outMaxH)
+            *outMaxH = h;
+    }
+}
+
 int opluiLoadTheme(const char *themePath, theme_t *theme)
 {
     if (!themePath || !theme)
@@ -1141,13 +1194,55 @@ int opluiLoadTheme(const char *themePath, theme_t *theme)
 
     fclose(fp);
 
-    // Load theme images
+    // Scan all RN_IMAGE nodes first so we know the exact maximum display size on screen for every
+    // game artwork source and every theme image before loading / caching them into RAM & VRAM.
+    uint8_t usedArt[RN_IMG_COUNT];
+    uint8_t artRadius[RN_IMG_COUNT];
+    int artMaxW[RN_IMG_COUNT];
+    int artMaxH[RN_IMG_COUNT];
+    int thmImgMaxW[128];
+    int thmImgMaxH[128];
+    memset(usedArt, 0, sizeof(usedArt));
+    memset(artRadius, 0, sizeof(artRadius));
+    memset(artMaxW, 0, sizeof(artMaxW));
+    memset(artMaxH, 0, sizeof(artMaxH));
+    memset(thmImgMaxW, 0, sizeof(thmImgMaxW));
+    memset(thmImgMaxH, 0, sizeof(thmImgMaxH));
+
+    for (uint16_t i = 0; i < td->header.nodeCount; i++) {
+        const RNNode *n = &td->nodes[i];
+        if (n->type != RN_IMAGE)
+            continue;
+
+        uint8_t s = n->imageSource;
+        if (s >= RN_IMG_ART_COVER && s <= RN_IMG_ART_SCR2) {
+            usedArt[s] = 1;
+            rnAccumulateImageTargetSize(td, n, &artMaxW[s], &artMaxH[s]);
+            int16_t sidx = n->styleIdx;
+            if (td->styles && sidx >= 0 && sidx < (int16_t)td->header.styleCount) {
+                uint8_t r = td->styles[sidx].borderRadius;
+                if (!td->styles[sidx].borderRadiusPct && r > artRadius[s])
+                    artRadius[s] = r;
+            }
+        } else if (s == RN_IMG_THEME && n->imageIdx >= 0 && n->imageIdx < (int16_t)td->header.imageCount) {
+            rnAccumulateImageTargetSize(td, n, &thmImgMaxW[n->imageIdx], &thmImgMaxH[n->imageIdx]);
+        }
+    }
+
+    // Load theme images and dynamically downscale oversized files to their max displayed size in RAM
     for (uint16_t i = 0; i < td->header.imageCount; i++) {
         const char *relName = rnGetString(td, imgEntries[i].pathOffset);
         if (relName[0] != '\0') {
             char imgPath[256];
             snprintf(imgPath, sizeof(imgPath), "%s%s", themePath, relName);
-            if (texDiscoverLoad(&td->images[i], imgPath, -1) < 0) {
+            if (texDiscoverLoad(&td->images[i], imgPath, -1) >= 0) {
+                if (thmImgMaxW[i] > 0 && thmImgMaxH[i] > 0) {
+                    // Request 16-bit only for large theme images (> 320x240); cacheOptimizeTexture
+                    // automatically keeps 32-bit if any pixel has transparency (e.g. character cutouts).
+                    int use16Bit = ((long)thmImgMaxW[i] * (long)thmImgMaxH[i] > (320L * 240L)) ? 1 : 0;
+                    cacheOptimizeTexture(&td->images[i], thmImgMaxW[i], thmImgMaxH[i], use16Bit, 0);
+                }
+            } else {
                 int internalId = texLookupInternalTexId(relName);
                 if (internalId >= 0)
                     texLoadInternal(&td->images[i], internalId);
@@ -1155,65 +1250,51 @@ int opluiLoadTheme(const char *themePath, theme_t *theme)
         }
     }
 
-    // Optional safe dialog background image
+    // Optional safe dialog background image (capped to 640x480 16-bit to protect GS VRAM)
     if (td->header.dialogBgImageIdx >= 0 && td->header.dialogBgImageIdx < (int16_t)td->header.imageCount) {
         const char *bgRel = rnGetString(td, imgEntries[td->header.dialogBgImageIdx].pathOffset);
         if (bgRel[0] != '\0') {
             char bgPath[256];
             snprintf(bgPath, sizeof(bgPath), "%s%s", themePath, bgRel);
-            if (texDiscoverLoad(&theme->dialogStyle.bgTexture, bgPath, -1) >= 0)
+            if (texDiscoverLoad(&theme->dialogStyle.bgTexture, bgPath, -1) >= 0) {
+                cacheOptimizeTexture(&theme->dialogStyle.bgTexture, 640, 480, 1, 0);
                 theme->dialogStyle.hasCustomBg = 1;
+            }
         }
     }
 
     if (imgEntries)
         free(imgEntries);
 
-    // Allocate optimized artwork caches only for art sources used by this theme
-    uint8_t usedArt[RN_IMG_COUNT];
-    uint8_t artRadius[RN_IMG_COUNT];
-    memset(usedArt, 0, sizeof(usedArt));
-    memset(artRadius, 0, sizeof(artRadius));
-    for (uint16_t i = 0; i < td->header.nodeCount; i++) {
-        uint8_t s = td->nodes[i].imageSource;
-        if (td->nodes[i].type == RN_IMAGE && s >= RN_IMG_ART_COVER && s <= RN_IMG_ART_SCR2) {
-            usedArt[s] = 1;
-            int16_t sidx = td->nodes[i].styleIdx;
-            if (td->styles && sidx >= 0 && sidx < (int16_t)td->header.styleCount) {
-                uint8_t r = td->styles[sidx].borderRadius;
-                if (!td->styles[sidx].borderRadiusPct && r > artRadius[s])
-                    artRadius[s] = r;
-            }
-        }
-    }
+    // Allocate dynamically-sized artwork caches only for art sources used by this theme
     for (uint8_t s = RN_IMG_ART_COVER; s <= RN_IMG_ART_SCR2; s++) {
         if (usedArt[s]) {
             int cacheSize = 2;
-            int maxW = 0, maxH = 0;
-            int use16Bit = 1;
+            int maxW = artMaxW[s];
+            int maxH = artMaxH[s];
             int bakeRadius = 0;
 
             if (s == RN_IMG_ART_COVER) {
                 cacheSize = 8;
-                maxW = 160;
-                maxH = 224;
                 bakeRadius = artRadius[s];
             } else if (s == RN_IMG_ART_BG) {
                 cacheSize = 2;
-                maxW = 480;
-                maxH = 360;
             } else if (s == RN_IMG_ART_SCR || s == RN_IMG_ART_SCR2) {
                 cacheSize = 2;
-                maxW = 256;
-                maxH = 192;
                 bakeRadius = artRadius[s];
             } else {
-                // DISC / LOGO (keep alpha for discs/logos, downscale large assets)
+                // DISC / LOGO
                 cacheSize = 4;
-                maxW = 128;
-                maxH = 128;
-                use16Bit = 0;
             }
+
+            if (maxW <= 0)
+                maxW = 640;
+            if (maxH <= 0)
+                maxH = 480;
+
+            // Unified rule for all artwork: request 16-bit only for large images (> 320x240);
+            // cacheOptimizeTexture automatically keeps 32-bit if any pixel has transparency.
+            int use16Bit = ((long)maxW * (long)maxH > (320L * 240L)) ? 1 : 0;
 
             // Pass "ART", 1 (prefix relative) just like themes.c so itemGetImage never receives NULL prefix
             image_cache_t *c = cacheInitCache(theme->gameCacheCount, "ART", 1, rnArtSuffix(s), cacheSize);

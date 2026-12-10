@@ -13,7 +13,7 @@ import os
 import struct
 
 OPLUI_MAGIC = 0x4E52504F  # "OPRN"
-OPLUI_VERSION = 3
+OPLUI_VERSION = 4
 
 # Component types
 RN_VIEW = 0
@@ -28,6 +28,7 @@ FLEX_COL, FLEX_ROW = 0, 1
 ALIGN_START, ALIGN_CENTER, ALIGN_END, ALIGN_STRETCH = 0, 1, 2, 3
 POS_REL, POS_ABS, POS_ABS_TR, POS_ABS_BL, POS_ABS_BR = 0, 1, 2, 3, 4
 OVF_VISIBLE, OVF_HIDDEN = 0, 1
+DISPLAY_FLEX, DISPLAY_NONE = 0, 1
 RESIZE_CONTAIN, RESIZE_COVER, RESIZE_STRETCH, RESIZE_CENTER = 0, 1, 2, 3
 
 # Text sources
@@ -137,10 +138,12 @@ class ThemeBuilder:
         borderCol=(0, 0, 0, 0),
         color=(255, 255, 255, 255),
         tint=(0, 0, 0, 0),
+        transitionMs=-1,
+        display=DISPLAY_FLEX,
     ) -> int:
         idx = len(self.styles)
         packed = struct.pack(
-            "<8f10H16BBBh16B",
+            "<8f10H16BBBh16BhBB",
             float(flex), float(width), float(height),
             float(top), float(left), float(right), float(bottom), float(scale),
             pad[0], pad[1], pad[2], pad[3],
@@ -151,8 +154,9 @@ class ThemeBuilder:
             radius, radiusPct, opacity, font,
             textAlign, numberOfLines, zIndex,
             *bg, *borderCol, *color, *tint,
+            transitionMs, display, 0,
         )
-        assert len(packed) == 88
+        assert len(packed) == 92
         self.styles.append(packed)
         return idx
 
@@ -361,22 +365,22 @@ def build_demo_theme() -> bytes:
     s_card = tb.add_style(
         width=110, height=156, wUnit=UNIT_PX, hUnit=UNIT_PX,
         flexDir=FLEX_COL, justify=ALIGN_CENTER, align=ALIGN_CENTER,
-        pad=(1, 1, 1, 1), radius=8,
+        pad=(1, 1, 1, 1), radius=8, transitionMs=220,
         bg=(0, 0, 0, 0), border=(1, 1, 1, 1), borderCol=(120, 150, 190, 65),
     )
     s_card_focus = tb.add_style(
         width=112.8, height=158.8, wUnit=UNIT_PX, hUnit=UNIT_PX,
         flexDir=FLEX_COL, justify=ALIGN_CENTER, align=ALIGN_CENTER,
-        pad=(3, 3, 3, 3), radius=10, scale=1.25,
+        pad=(3, 3, 3, 3), radius=10, scale=1.25, transitionMs=380,
         bg=(0, 0, 0, 0), border=(3, 3, 3, 3), borderCol=C_CYAN,
     )
     s_cover_img = tb.add_style(
         width=108, height=154, wUnit=UNIT_PX, hUnit=UNIT_PX,
-        resize=RESIZE_STRETCH, radius=7,
+        resize=RESIZE_STRETCH, radius=7, transitionMs=220,
     )
     s_cover_img_focus = tb.add_style(
         width=108, height=154, wUnit=UNIT_PX, hUnit=UNIT_PX,
-        scale=1.25, resize=RESIZE_STRETCH, radius=7,
+        scale=1.25, resize=RESIZE_STRETCH, radius=7, transitionMs=380,
     )
 
     s_bottom_bar = tb.add_style(

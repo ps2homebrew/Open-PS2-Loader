@@ -1,4 +1,4 @@
-# OPL-UI Theme Specification (v3 — Clay Layout Engine)
+# OPL-UI Theme Specification (v4 — Clay Layout Engine)
 
 > **Audience:** Theme authors & AI assistants generating `theme.oplui` binary themes (via Python/scripted builders before the standalone compiler is built).
 
@@ -25,7 +25,7 @@ When OPL renders the Main screen (`menuRenderMain`) or Info screen (`menuRenderI
 
 ---
 
-## 2. Binary File Format (`theme.oplui`, Version 3)
+## 2. Binary File Format (`theme.oplui`, Version 4)
 
 All multi-byte integers and floats are **little-endian** (PS2 MIPS R5900), packed with `#pragma pack` / `__attribute__((packed))`.
 
@@ -40,7 +40,7 @@ All multi-byte integers and floats are **little-endian** (PS2 MIPS R5900), packe
 | Offset/Field | C Type | Description |
 | --- | --- | --- |
 | `magic` | `uint32_t` | Must be `0x4E52504F` (`"OPRN"` in little-endian). |
-| `version` | `uint16_t` | Must be `3`. |
+| `version` | `uint16_t` | Must be `4`. |
 | `flags` | `uint16_t` | Reserved (`0`). |
 | `nodeCount` | `uint16_t` | Number of `RNNode` entries (`1..1024`). |
 | `styleCount` | `uint16_t` | Number of `RNStyle` entries (`0..1024`). |
@@ -128,6 +128,7 @@ Exact binary layout (packed, little-endian):
 - **Borders & Visuals (`8 × uint8_t`):** `borderTopWidth`, `borderRightWidth`, `borderBottomWidth`, `borderLeftWidth`, `borderRadius`, `borderRadiusPct` (`0`=px, `1`=% where `50` = circle), `opacity` (`0`=255 opaque, `1..255`), `fontFamily` (`0..15`)
 - **Text & Z (`uint8_t`, `uint8_t`, `int16_t`):** `textAlign` (`0`=left, `1`=center, `2`=right), `numberOfLines` (`0`=wrap, `1`=single line), `zIndex`
 - **Colors (`4 × RNColor` RGBA `uint8_t[4]`):** `backgroundColor`, `borderColor`, `color` (text), `tintColor` (image)
+- **Transitions & Visibility (`int16_t`, `uint8_t`, `uint8_t`):** `transitionMs` (`-1`=inherit `header.animDurationMs`, `0`=instant/no animation, `>0`=custom duration in ms — can differ between `styleIdx` exit and `focusStyleIdx` enter), `display` (`0`=Flex/visible, `1`=None/hidden & removed from layout), `stylePad` (`0`)
 
 ---
 
@@ -154,7 +155,7 @@ OPL-UI includes a lightweight TV-style Focus Manager (max `32` focusable nodes p
    - `RN_FLATLIST` with `RN_DATA_DEVICES` automatically acts as a focus-restore group, and any `RN_VIEW` can opt in via `RN_FLAG_FOCUS_RESTORE` (`0x40`).
    - When focus enters a group from outside (via spatial navigation or explicit `nextFocus*` pointing to either a child or the container itself), the Focus Manager first targets any `ACTIVE` child in that group (e.g., the currently selected device tab), otherwise restores the last focused child remembered for that `(screenType, group)`. Navigation within the same group moves normally.
 6. **Smooth Transitions & Horizontal FlatList Alignment:**
-   - All styled elements (`RN_TOUCHABLE_OPACITY`, `RN_VIEW`, `RN_IMAGE`, `RN_FLATLIST`, `RN_TEXT` boxes) smoothly interpolate `scale` on both focus enter **and** focus exit using `header.animDurationMs` (`0` = instant).
+   - All styled elements smoothly interpolate `scale`, `width`/`height` (when `UNIT_PX`), `opacity`, and `display` (`DISPLAY_NONE ↔ DISPLAY_FLEX` reveal width) on both focus enter **and** exit using each style's `transitionMs` (`-1` = inherit `header.animDurationMs`, `0` = instant, `> 0` = custom ms).
    - Horizontal `RN_FLATLIST`s smoothly slide items (`scrollOffset`) when navigating and support 3 focus-anchor modes via the list's `justifyContent`: `ALIGN_START` (focused item on the left), `ALIGN_CENTER` (Freestyle Dash / Aurora style — focused item anchored in the center with previous/next items on both sides), and `ALIGN_END` (focused item on the right).
 7. **Multiple `RN_FLATLIST`s on the Same Screen:**
    - Assign distinct `dataSource` values (e.g., `RN_DATA_BDM` on row 1 and `RN_DATA_APPS` or `RN_DATA_ETH` on row 2). Each list preserves its own independent selected item and scroll position when focus moves between rows.

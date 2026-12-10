@@ -125,9 +125,18 @@ static int opluiTabsFocused = 0;
 typedef struct
 {
     uint32_t key;
-    float curScale;
     uint32_t lastFrame;
-} RNScaleAnimSlot;
+    float curScale;
+    float curW;
+    float curH;
+    float curReveal;
+    float curOpacity;
+    uint8_t hasScale;
+    uint8_t hasW;
+    uint8_t hasH;
+    uint8_t hasReveal;
+    uint8_t hasOpacity;
+} RNAnimSlot;
 
 typedef struct
 {
@@ -137,7 +146,7 @@ typedef struct
     float lastListW;
 } RNFlatListAnim;
 
-static RNScaleAnimSlot opluiScaleAnims[OPLUI_MAX_ANIM_SLOTS];
+static RNAnimSlot opluiAnims[OPLUI_MAX_ANIM_SLOTS];
 static uint32_t opluiAnimFrame = 0;
 static RNFlatListAnim opluiListAnims[OPLUI_MAX_LIST_ANIMS];
 static int opluiListAnimCount = 0;
@@ -524,45 +533,100 @@ void opluiSetFocusedNode(int16_t nodeIdx)
     }
 }
 
-static float rnStepScaleAnim(uint32_t key, float targetScale, float animRate)
+static float rnCalcAnimRate(int durationMs)
 {
-    if (key == 0 || animRate >= 0.999f)
-        return targetScale;
+    if (durationMs <= 0)
+        return 1.0f;
+    float frames = ((float)durationMs / 1000.0f) * 60.0f;
+    if (frames < 1.0f)
+        frames = 1.0f;
+    return 1.0f - expf(-3.0f / frames);
+}
+
+static float rnGetStyleAnimRate(const RNStyle *s, float defaultRate)
+{
+    if (!s)
+        return defaultRate;
+    if (s->transitionMs == 0)
+        return 1.0f;
+    if (s->transitionMs > 0)
+        return rnCalcAnimRate((int)s->transitionMs);
+    return defaultRate;
+}
+
+static float rnStepVal(float *cur, float target, float rate, float eps)
+{
+    if (rate >= 0.999f) {
+        *cur = target;
+        return target;
+    }
+    float diff = target - *cur;
+    if (fabsf(diff) < eps)
+        *cur = target;
+    else
+        *cur += diff * rate;
+    return *cur;
+}
+
+static RNAnimSlot *rnGetAnimSlot(uint32_t key)
+{
+    if (key == 0)
+        return NULL;
 
     int freeIdx = -1;
     int oldestIdx = 0;
     uint32_t oldestFrame = 0xFFFFFFFFu;
 
     for (int i = 0; i < OPLUI_MAX_ANIM_SLOTS; i++) {
-        if (opluiScaleAnims[i].key == key) {
-            if (opluiScaleAnims[i].lastFrame != opluiAnimFrame) {
-                opluiScaleAnims[i].lastFrame = opluiAnimFrame;
-                float diff = targetScale - opluiScaleAnims[i].curScale;
-                if (fabsf(diff) < 0.002f) {
-                    opluiScaleAnims[i].curScale = targetScale;
-                } else {
-                    // Slightly longer enter (grow) and slightly shorter exit (shrink)
-                    float rate = (diff > 0.0f) ? (animRate * 0.80f) : (animRate * 1.25f);
-                    if (rate > 0.95f)
-                        rate = 0.95f;
-                    opluiScaleAnims[i].curScale += diff * rate;
-                }
-            }
-            return opluiScaleAnims[i].curScale;
-        }
-        if (opluiScaleAnims[i].key == 0 && freeIdx < 0)
+        if (opluiAnims[i].key == key)
+            return &opluiAnims[i];
+        if (opluiAnims[i].key == 0 && freeIdx < 0)
             freeIdx = i;
-        if (opluiScaleAnims[i].lastFrame < oldestFrame) {
-            oldestFrame = opluiScaleAnims[i].lastFrame;
+        if (opluiAnims[i].lastFrame < oldestFrame) {
+            oldestFrame = opluiAnims[i].lastFrame;
             oldestIdx = i;
         }
     }
 
-    int slot = (freeIdx >= 0) ? freeIdx : oldestIdx;
-    opluiScaleAnims[slot].key = key;
-    opluiScaleAnims[slot].curScale = targetScale;
-    opluiScaleAnims[slot].lastFrame = opluiAnimFrame;
-    return targetScale;
+    int idx = (freeIdx >= 0) ? freeIdx : oldestIdx;
+    memset(&opluiAnims[idx], 0, sizeof(opluiAnims[idx]));
+    opluiAnims[idx].key = key;
+    return &opluiAnims[idx];
+}
+
+static float rnStepRevealAnim(uint32_t key, float targetReveal, float rate)
+{
+    RNAnimSlot *slot = rnGetAnimSlot(key);
+    if (!slot)
+        return targetReveal;
+    if (!slot->hasReveal) {
+        slot->curReveal = targetReveal;
+        slot->hasReveal = 1;
+        return targetReveal;
+    }
+    if (slot->lastFrame != opluiAnimFrame)
+        rnStepVal(&slot->curReveal, targetReveal, rate, 0.01f);
+    return slot->curReveal;
+}
+
+static uint8_t rnStepOpacityAnim(uint32_t key, uint8_t rawOpacity, float rate)
+{
+    float targetOp = (rawOpacity > 0) ? (float)rawOpacity : 255.0f;
+    RNAnimSlot *slot = rnGetAnimSlot(key);
+    if (!slot)
+        return (uint8_t)targetOp;
+    if (!slot->hasOpacity) {
+        slot->curOpacity = targetOp;
+        slot->hasOpacity = 1;
+    } else if (slot->lastFrame != opluiAnimFrame) {
+        rnStepVal(&slot->curOpacity, targetOp, rate, 0.5f);
+    }
+    int v = (int)(slot->curOpacity + 0.5f);
+    if (v < 1)
+        v = 1;
+    if (v > 255)
+        v = 255;
+    return (uint8_t)v;
 }
 
 static RNFlatListAnim *rnGetFlatListAnim(int16_t nodeIdx)
@@ -600,7 +664,7 @@ void opluiResetFocus(void)
     opluiFocusScreenType = -1;
     opluiGroupMemCount = 0;
     opluiTabsFocused = 0;
-    memset(opluiScaleAnims, 0, sizeof(opluiScaleAnims));
+    memset(opluiAnims, 0, sizeof(opluiAnims));
     memset(opluiListAnims, 0, sizeof(opluiListAnims));
     opluiListAnimCount = 0;
 }
@@ -915,12 +979,13 @@ int opluiMoveFocus(int dir)
     return 0;
 }
 
-menu_list_t *opluiResolveFlatListMenu(menu_list_t *selectedMenu, uint8_t dataSource)
+static menu_list_t *rnFindDeviceMenuStrict(menu_list_t *selectedMenu, uint8_t dataSource)
 {
-    if (!selectedMenu || dataSource == RN_DATA_CURRENT_MENU)
+    if (!selectedMenu)
+        return NULL;
+    if (dataSource == RN_DATA_CURRENT_MENU)
         return selectedMenu;
 
-    // Rewind to head of the menu_list_t doubly-linked list
     menu_list_t *head = selectedMenu;
     while (head->prev)
         head = head->prev;
@@ -938,7 +1003,13 @@ menu_list_t *opluiResolveFlatListMenu(menu_list_t *selectedMenu, uint8_t dataSou
         if (dataSource == RN_DATA_APPS && list->mode == APP_MODE)
             return m;
     }
-    return selectedMenu;
+    return NULL;
+}
+
+menu_list_t *opluiResolveFlatListMenu(menu_list_t *selectedMenu, uint8_t dataSource)
+{
+    menu_list_t *found = rnFindDeviceMenuStrict(selectedMenu, dataSource);
+    return found ? found : selectedMenu;
 }
 
 void opluiFreeTheme(void *opluiTheme)
@@ -1354,17 +1425,73 @@ static Clay_SizingAxis rnSizingFromStyle(uint8_t unit, float val, float flex, fl
     return CLAY_SIZING_FIT(0);
 }
 
-static void rnApplyStyleToDecl(Clay_ElementDeclaration *decl, const RNStyle *s, uint32_t animKey, float animRate)
+static uint8_t rnApplyStyleToDecl(Clay_ElementDeclaration *decl, const RNStyle *s, uint32_t animKey, float defaultAnimRate)
 {
     memset(decl, 0, sizeof(*decl));
     if (!s)
-        return;
+        return 255;
 
+    float rate = rnGetStyleAnimRate(s, defaultAnimRate);
     float targetSc = (s->scale > 0.0f) ? s->scale : 1.0f;
-    float sc = rnStepScaleAnim(animKey, targetSc, animRate);
+    float sc = targetSc;
+    float wVal = s->width;
+    float hVal = s->height;
+    uint8_t effOp = (s->opacity > 0) ? s->opacity : 255;
 
-    decl->layout.sizing.width = rnSizingFromStyle(s->widthUnit, s->width, s->flex, sc);
-    decl->layout.sizing.height = rnSizingFromStyle(s->heightUnit, s->height, s->flex, sc);
+    RNAnimSlot *slot = rnGetAnimSlot(animKey);
+    if (slot) {
+        int canStep = (slot->lastFrame != opluiAnimFrame);
+        if (!slot->hasScale) {
+            slot->curScale = targetSc;
+            slot->hasScale = 1;
+        } else if (canStep) {
+            rnStepVal(&slot->curScale, targetSc, rate, 0.002f);
+        }
+        sc = slot->curScale;
+
+        if (s->widthUnit == RN_UNIT_PX) {
+            if (!slot->hasW) {
+                slot->curW = s->width;
+                slot->hasW = 1;
+            } else if (canStep) {
+                rnStepVal(&slot->curW, s->width, rate, 0.25f);
+            }
+            wVal = slot->curW;
+        } else {
+            slot->hasW = 0;
+        }
+
+        if (s->heightUnit == RN_UNIT_PX) {
+            if (!slot->hasH) {
+                slot->curH = s->height;
+                slot->hasH = 1;
+            } else if (canStep) {
+                rnStepVal(&slot->curH, s->height, rate, 0.25f);
+            }
+            hVal = slot->curH;
+        } else {
+            slot->hasH = 0;
+        }
+
+        float targetOp = (float)effOp;
+        if (!slot->hasOpacity) {
+            slot->curOpacity = targetOp;
+            slot->hasOpacity = 1;
+        } else if (canStep) {
+            rnStepVal(&slot->curOpacity, targetOp, rate, 0.5f);
+        }
+        int opInt = (int)(slot->curOpacity + 0.5f);
+        if (opInt < 1)
+            opInt = 1;
+        if (opInt > 255)
+            opInt = 255;
+        effOp = (uint8_t)opInt;
+
+        slot->lastFrame = opluiAnimFrame;
+    }
+
+    decl->layout.sizing.width = rnSizingFromStyle(s->widthUnit, wVal, s->flex, sc);
+    decl->layout.sizing.height = rnSizingFromStyle(s->heightUnit, hVal, s->flex, sc);
     decl->layout.padding.left = s->paddingLeft;
     decl->layout.padding.right = s->paddingRight;
     decl->layout.padding.top = s->paddingTop;
@@ -1412,16 +1539,17 @@ static void rnApplyStyleToDecl(Clay_ElementDeclaration *decl, const RNStyle *s, 
         decl->clip.vertical = true;
     }
 
-    decl->backgroundColor = rnColorToClay(s->backgroundColor, s->opacity);
+    decl->backgroundColor = rnColorToClay(s->backgroundColor, effOp);
     decl->cornerRadius = CLAY_CORNER_RADIUS((float)(s->borderRadiusPct ? (1000 + s->borderRadius) : s->borderRadius));
 
     if (s->borderColor.a > 0 && (s->borderLeftWidth || s->borderRightWidth || s->borderTopWidth || s->borderBottomWidth)) {
-        decl->border.color = rnColorToClay(s->borderColor, s->opacity);
+        decl->border.color = rnColorToClay(s->borderColor, effOp);
         decl->border.width.left = s->borderLeftWidth;
         decl->border.width.right = s->borderRightWidth;
         decl->border.width.top = s->borderTopWidth;
         decl->border.width.bottom = s->borderBottomWidth;
     }
+    return effOp;
 }
 
 static const RNStyle *rnGetNodeStyle(RNThemeData *td, const RNNode *n, uint8_t state)
@@ -1482,10 +1610,23 @@ static void rnEmitNode(RNRenderCtx *ctx, int16_t nodeIdx)
     uint32_t animKey = rnMakeAnimKey(ctx, nodeIdx);
     uint32_t instId = ctx->instanceCounter++;
 
+    float revealT = 1.0f;
+    if (n->type != RN_TOUCHABLE_OPACITY && n->type != RN_FLATLIST) {
+        float targetReveal = (st && st->display == RN_DISPLAY_NONE) ? 0.0f : 1.0f;
+        float rRate = rnGetStyleAnimRate(st, ctx->animRate);
+        revealT = rnStepRevealAnim(animKey, targetReveal, rRate);
+        if (revealT <= 0.01f) {
+            RNAnimSlot *sl = rnGetAnimSlot(animKey);
+            if (sl)
+                sl->lastFrame = opluiAnimFrame;
+            return;
+        }
+    }
+
     if (n->type == RN_TEXT) {
         Clay_String txt = rnResolveText(ctx, n->textSource, n->textOffset);
         RNColor col = st ? st->color : (RNColor){255, 255, 255, 255};
-        uint8_t op = st ? st->opacity : 0;
+        uint8_t op = 255;
         uint8_t fnt = st ? st->fontFamily : 0;
         uint16_t lh = (st && st->lineHeight > 0) ? st->lineHeight : OPLUI_DEFAULT_LINE_HEIGHT;
         int wrap = (st && st->numberOfLines == 0);
@@ -1495,18 +1636,28 @@ static void rnEmitNode(RNRenderCtx *ctx, int16_t nodeIdx)
         else if (st && st->textAlign == 2)
             tAlign = CLAY_TEXT_ALIGN_RIGHT;
 
-        int needsBox = st && (st->backgroundColor.a > 0 ||
-                              st->borderColor.a > 0 ||
-                              st->paddingTop || st->paddingBottom || st->paddingLeft || st->paddingRight ||
-                              st->overflow == RN_OVERFLOW_HIDDEN ||
-                              st->widthUnit != RN_UNIT_AUTO ||
-                              st->heightUnit != RN_UNIT_AUTO);
+        int isRevealing = (revealT < 0.99f);
+        int needsBox = isRevealing || (st && (st->backgroundColor.a > 0 ||
+                                              st->borderColor.a > 0 ||
+                                              st->paddingTop || st->paddingBottom || st->paddingLeft || st->paddingRight ||
+                                              st->overflow == RN_OVERFLOW_HIDDEN ||
+                                              st->widthUnit != RN_UNIT_AUTO ||
+                                              st->heightUnit != RN_UNIT_AUTO));
         if (needsBox) {
             Clay_ElementDeclaration tdecl;
-            rnApplyStyleToDecl(&tdecl, st, animKey, ctx->animRate);
-            if (st->textAlign == 1)
+            op = rnApplyStyleToDecl(&tdecl, st, animKey, ctx->animRate);
+            if (isRevealing) {
+                Clay_TextElementConfig mCfg = {.fontId = fnt, .lineHeight = lh};
+                Clay_StringSlice slice = {.length = txt.length, .chars = txt.chars, .baseChars = txt.chars};
+                Clay_Dimensions dims = rnMeasureText(slice, &mCfg, NULL);
+                tdecl.layout.sizing.width = CLAY_SIZING_FIXED(dims.width * revealT);
+                tdecl.layout.sizing.height = CLAY_SIZING_FIXED((float)lh);
+                tdecl.clip.horizontal = true;
+                wrap = 0;
+            }
+            if (st && st->textAlign == 1)
                 tdecl.layout.childAlignment.x = CLAY_ALIGN_X_CENTER;
-            else if (st->textAlign == 2)
+            else if (st && st->textAlign == 2)
                 tdecl.layout.childAlignment.x = CLAY_ALIGN_X_RIGHT;
             CLAY(CLAY_IDI("RNTextBox", instId), tdecl) {
                 CLAY_TEXT(txt, CLAY_TEXT_CONFIG({
@@ -1518,6 +1669,11 @@ static void rnEmitNode(RNRenderCtx *ctx, int16_t nodeIdx)
                 }));
             }
         } else {
+            float tRate = rnGetStyleAnimRate(st, ctx->animRate);
+            op = rnStepOpacityAnim(animKey, st ? st->opacity : 0, tRate);
+            RNAnimSlot *sl = rnGetAnimSlot(animKey);
+            if (sl)
+                sl->lastFrame = opluiAnimFrame;
             CLAY_TEXT(txt, CLAY_TEXT_CONFIG({
                 .textColor = rnColorToClay(col, op),
                 .fontId = fnt,
@@ -1530,10 +1686,14 @@ static void rnEmitNode(RNRenderCtx *ctx, int16_t nodeIdx)
     }
 
     Clay_ElementDeclaration decl;
-    if (n->type != RN_TOUCHABLE_OPACITY && !(n->type == RN_FLATLIST && n->dataSource != RN_DATA_DEVICES))
-        rnApplyStyleToDecl(&decl, st, animKey, ctx->animRate);
-    else
+    uint8_t effOp = 255;
+    if (n->type != RN_TOUCHABLE_OPACITY && !(n->type == RN_FLATLIST && n->dataSource != RN_DATA_DEVICES)) {
+        effOp = rnApplyStyleToDecl(&decl, st, animKey, ctx->animRate);
+        if (revealT < 0.99f && st && st->widthUnit == RN_UNIT_PX)
+            decl.layout.sizing.width = CLAY_SIZING_FIXED(decl.layout.sizing.width.size.minMax.min * revealT);
+    } else {
         memset(&decl, 0, sizeof(decl));
+    }
 
     if (n->type == RN_IMAGE) {
         GSTEXTURE *tex = rnResolveImageTexture(ctx, n->imageSource, n->imageIdx);
@@ -1548,14 +1708,14 @@ static void rnEmitNode(RNRenderCtx *ctx, int16_t nodeIdx)
             cmd->borderRadius = (st && !bakedCorners) ? st->borderRadius : 0;
             cmd->borderRadiusPct = (st && !bakedCorners) ? st->borderRadiusPct : 0;
             if (st && st->tintColor.a > 0) {
-                cmd->tint = rnColorToGS(st->tintColor);
+                cmd->tint = rnClayColorToGS(rnColorToClay(st->tintColor, effOp));
             } else {
-                unsigned int a = (st && st->opacity > 0) ? (((unsigned int)st->opacity * 0x80u) / 255u) : 0x80u;
+                unsigned int a = ((unsigned int)effOp * 0x80u) / 255u;
                 cmd->tint = GS_SETREG_RGBA(0x80, 0x80, 0x80, a);
             }
             if (st && st->borderColor.a > 0 &&
                 (st->borderLeftWidth || st->borderRightWidth || st->borderTopWidth || st->borderBottomWidth)) {
-                cmd->borderCol = rnClayColorToGS(rnColorToClay(st->borderColor, st->opacity));
+                cmd->borderCol = rnClayColorToGS(rnColorToClay(st->borderColor, effOp));
                 cmd->borderLeft = st->borderLeftWidth;
                 cmd->borderRight = st->borderRightWidth;
                 cmd->borderTop = st->borderTopWidth;
@@ -1716,10 +1876,16 @@ static void rnEmitNode(RNRenderCtx *ctx, int16_t nodeIdx)
                 }
                 la->lastItemPtr = cur;
 
-                if (ctx->animRate >= 0.999f || fabsf(la->scrollOffset) < 0.5f)
+                float listRate = ctx->animRate;
+                if (flSt && flSt->transitionMs == 0)
+                    listRate = 1.0f;
+                else if (flSt && flSt->transitionMs > 0)
+                    listRate = rnCalcAnimRate((int)flSt->transitionMs);
+
+                if (listRate >= 0.999f || fabsf(la->scrollOffset) < 0.5f)
                     la->scrollOffset = 0.0f;
                 else
-                    la->scrollOffset *= (1.0f - ctx->animRate);
+                    la->scrollOffset *= (1.0f - listRate);
 
                 scrollOff = la->scrollOffset;
                 listW = la->lastListW;
@@ -1826,11 +1992,21 @@ static void rnEmitNode(RNRenderCtx *ctx, int16_t nodeIdx)
             uint8_t isAct = 0;
             myState = RN_STATE_NORMAL;
             if (n->action == RN_ACTION_SELECT_DEVICE && n->dataSource != RN_DATA_CURRENT_MENU) {
-                bound = opluiResolveFlatListMenu(ctx->selectedMenu ? ctx->selectedMenu : ctx->menu, n->dataSource);
-                if (bound == ctx->selectedMenu) {
+                bound = rnFindDeviceMenuStrict(ctx->selectedMenu ? ctx->selectedMenu : ctx->menu, n->dataSource);
+                int isVisible = (bound && bound->item && bound->item->visible) ? 1 : 0;
+                int isRecognized = rnIsDeviceRecognized(bound);
+                if ((n->focusFlags & RN_FLAG_HIDE_DISABLED) && !isVisible) {
+                    ctx->depth--;
+                    return;
+                }
+                if ((n->focusFlags & RN_FLAG_HIDE_UNRECOGNIZED) && !isRecognized) {
+                    ctx->depth--;
+                    return;
+                }
+                if (bound && bound == ctx->selectedMenu) {
                     myState = RN_STATE_ACTIVE;
                     isAct = 1;
-                } else if (!bound || !bound->item || !bound->item->visible || !rnIsDeviceRecognized(bound)) {
+                } else if (!isVisible || !isRecognized) {
                     myState = RN_STATE_DISABLED;
                 }
             }
@@ -1864,6 +2040,8 @@ static void rnEmitNode(RNRenderCtx *ctx, int16_t nodeIdx)
 static void rnExecuteRenderCommands(Clay_RenderCommandArray commands)
 {
     char textBuf[OPLUI_TEXT_BUF_SIZE];
+    int clipDepth = 0;
+    int clipStackX2[8];
 
     for (int32_t i = 0; i < commands.length; i++) {
         Clay_RenderCommand *cmd = Clay_RenderCommandArray_Get(&commands, i);
@@ -1914,8 +2092,16 @@ static void rnExecuteRenderCommands(Clay_RenderCommandArray commands)
 
                 int fontId = (t->fontId < THM_MAX_FONTS && gTheme) ? gTheme->fonts[t->fontId] : FNT_DEFAULT;
                 u64 col = rnClayColorToGS(t->textColor);
+                int maxW = w;
+                if (clipDepth > 0) {
+                    int clipW = clipStackX2[clipDepth - 1] - x;
+                    if (clipW <= 0)
+                        break;
+                    if (clipW < maxW)
+                        maxW = clipW;
+                }
                 // Pass height=0 so fntRenderString never clips glyph descenders vertically
-                fntRenderString(fontId, x, y, ALIGN_NONE, (size_t)w, 0, textBuf, col);
+                fntRenderString(fontId, x, y, ALIGN_NONE, (size_t)maxW, 0, textBuf, col);
                 break;
             }
             case CLAY_RENDER_COMMAND_TYPE_CUSTOM: {
@@ -1928,10 +2114,18 @@ static void rnExecuteRenderCommands(Clay_RenderCommandArray commands)
                 int sw = cmd->renderData.clip.horizontal ? w : 640;
                 int sy = cmd->renderData.clip.vertical ? y : 0;
                 int sh = cmd->renderData.clip.vertical ? h : 480;
+                if (clipDepth < 8) {
+                    int curX2 = cmd->renderData.clip.horizontal ? (x + w) : 640;
+                    if (clipDepth > 0 && clipStackX2[clipDepth - 1] < curX2)
+                        curX2 = clipStackX2[clipDepth - 1];
+                    clipStackX2[clipDepth++] = curX2;
+                }
                 rmSetScissor(sx, sy, sw, sh);
                 break;
             }
             case CLAY_RENDER_COMMAND_TYPE_SCISSOR_END: {
+                if (clipDepth > 0)
+                    clipDepth--;
                 rmResetScissor();
                 break;
             }
@@ -1959,13 +2153,7 @@ void opluiRenderScreen(int screenType, menu_list_t *selectedMenu, config_set_t *
 
     opluiAnimFrame++;
     float dt = 1.0f / 60.0f;
-    float animRate = 1.0f;
-    if (td->header.animDurationMs > 0) {
-        float frames = ((float)td->header.animDurationMs / 1000.0f) * 60.0f;
-        if (frames < 1.0f)
-            frames = 1.0f;
-        animRate = 1.0f - expf(-3.0f / frames);
-    }
+    float animRate = rnCalcAnimRate((int)td->header.animDurationMs);
 
     guiDrawBGPlasma();
 

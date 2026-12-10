@@ -6,7 +6,7 @@
 #include "include/themes.h"
 
 #define OPLUI_MAGIC   0x4E52504Fu /* "OPRN" (OPL React Native) */
-#define OPLUI_VERSION 3u
+#define OPLUI_VERSION 4u
 
 #define OPLUI_SCREEN_MAIN      0
 #define OPLUI_SCREEN_INFO      1
@@ -110,6 +110,11 @@ typedef enum {
 } RNOverflow;
 
 typedef enum {
+    RN_DISPLAY_FLEX = 0,
+    RN_DISPLAY_NONE = 1,
+} RNDisplay;
+
+typedef enum {
     RN_TEXT_STATIC = 0,
     RN_TEXT_GAME_TITLE,
     RN_TEXT_GAME_ID,
@@ -193,6 +198,10 @@ typedef struct __attribute__((packed))
     RNColor borderColor;
     RNColor color;     // Text color
     RNColor tintColor; // Image tint color
+
+    int16_t transitionMs; // -1 = inherit header.animDurationMs, 0 = instant, >0 = custom duration in ms
+    uint8_t display;      // RNDisplay (0 = flex, 1 = none)
+    uint8_t stylePad;     // reserved (0), keeps 4-byte alignment (92 bytes total)
 } RNStyle;
 
 typedef struct __attribute__((packed))

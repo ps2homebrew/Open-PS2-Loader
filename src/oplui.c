@@ -42,6 +42,7 @@ typedef enum {
     RN_STATE_ACTIVE,
     RN_STATE_FOCUS,
     RN_STATE_DISABLED,
+    RN_STATE_UNRECOGNIZED,
 } RNVisualState;
 
 typedef struct
@@ -1567,10 +1568,42 @@ static const RNStyle *rnGetNodeStyle(RNThemeData *td, const RNNode *n, uint8_t s
     } else if (state == RN_STATE_DISABLED) {
         if (n->disabledStyleIdx >= 0 && n->disabledStyleIdx < (int16_t)td->header.styleCount)
             return &td->styles[n->disabledStyleIdx];
+    } else if (state == RN_STATE_UNRECOGNIZED) {
+        if (n->unrecognizedStyleIdx >= 0 && n->unrecognizedStyleIdx < (int16_t)td->header.styleCount)
+            return &td->styles[n->unrecognizedStyleIdx];
+        if (n->disabledStyleIdx >= 0 && n->disabledStyleIdx < (int16_t)td->header.styleCount)
+            return &td->styles[n->disabledStyleIdx];
     }
     if (n->styleIdx >= 0 && n->styleIdx < (int16_t)td->header.styleCount)
         return &td->styles[n->styleIdx];
     return NULL;
+}
+
+static int rnDeviceMatchesFilter(uint8_t focusFlags, uint8_t deviceFilter, int isEnabled, int isRecognized)
+{
+    if (deviceFilter != RN_DEVFILTER_ALL) {
+        uint8_t enMask = deviceFilter & (RN_DEVFILTER_ENABLED | RN_DEVFILTER_DISABLED);
+        if (enMask) {
+            if (isEnabled && !(enMask & RN_DEVFILTER_ENABLED))
+                return 0;
+            if (!isEnabled && !(enMask & RN_DEVFILTER_DISABLED))
+                return 0;
+        }
+        uint8_t recMask = deviceFilter & (RN_DEVFILTER_RECOGNIZED | RN_DEVFILTER_UNRECOGNIZED);
+        if (recMask) {
+            if (isRecognized && !(recMask & RN_DEVFILTER_RECOGNIZED))
+                return 0;
+            if (!isRecognized && !(recMask & RN_DEVFILTER_UNRECOGNIZED))
+                return 0;
+        }
+        return 1;
+    }
+
+    if ((focusFlags & RN_FLAG_HIDE_DISABLED) && !isEnabled)
+        return 0;
+    if ((focusFlags & RN_FLAG_HIDE_UNRECOGNIZED) && !isRecognized)
+        return 0;
+    return 1;
 }
 
 static int rnIsDeviceRecognized(menu_list_t *m)
@@ -1757,9 +1790,7 @@ static void rnEmitNode(RNRenderCtx *ctx, int16_t nodeIdx)
                         continue;
                     int isVisible = m->item->visible ? 1 : 0;
                     int isRecognized = rnIsDeviceRecognized(m);
-                    if ((n->focusFlags & RN_FLAG_HIDE_DISABLED) && !isVisible)
-                        continue;
-                    if ((n->focusFlags & RN_FLAG_HIDE_UNRECOGNIZED) && !isRecognized)
+                    if (!rnDeviceMatchesFilter(n->focusFlags, n->deviceFilter, isVisible, isRecognized))
                         continue;
 
                     ctx->menu = m;
@@ -1768,7 +1799,9 @@ static void rnEmitNode(RNRenderCtx *ctx, int16_t nodeIdx)
                     ctx->deviceSlot = slot;
                     if (m == ctx->selectedMenu)
                         ctx->visualState = RN_STATE_ACTIVE;
-                    else if (!isVisible || !isRecognized)
+                    else if (!isRecognized)
+                        ctx->visualState = RN_STATE_UNRECOGNIZED;
+                    else if (!isVisible)
                         ctx->visualState = RN_STATE_DISABLED;
                     else
                         ctx->visualState = RN_STATE_NORMAL;
@@ -1813,7 +1846,8 @@ static void rnEmitNode(RNRenderCtx *ctx, int16_t nodeIdx)
 
         if (cols > 1 && !n->horizontal) {
             Clay_ElementId gridId = CLAY_IDI("RNFlatGrid", instId);
-            rnRegisterFocusable(nodeIdx, gridId, n, ctx->focusGroup);
+            if (!(flSt && flSt->nonFocusable))
+                rnRegisterFocusable(nodeIdx, gridId, n, ctx->focusGroup);
             decl.layout.layoutDirection = CLAY_TOP_TO_BOTTOM;
             CLAY(gridId, decl) {
                 int count = 0;
@@ -1927,7 +1961,8 @@ static void rnEmitNode(RNRenderCtx *ctx, int16_t nodeIdx)
                 totalToEmit = 12;
 
             Clay_ElementId listId = CLAY_IDI("RNFlatList", instId);
-            rnRegisterFocusable(nodeIdx, listId, n, ctx->focusGroup);
+            if (!(flSt && flSt->nonFocusable))
+                rnRegisterFocusable(nodeIdx, listId, n, ctx->focusGroup);
             decl.layout.layoutDirection = CLAY_LEFT_TO_RIGHT;
             decl.layout.childAlignment.x = CLAY_ALIGN_X_LEFT;
             decl.clip.horizontal = true;
@@ -1947,7 +1982,8 @@ static void rnEmitNode(RNRenderCtx *ctx, int16_t nodeIdx)
             }
         } else {
             Clay_ElementId listId = CLAY_IDI("RNFlatList", instId);
-            rnRegisterFocusable(nodeIdx, listId, n, ctx->focusGroup);
+            if (!(flSt && flSt->nonFocusable))
+                rnRegisterFocusable(nodeIdx, listId, n, ctx->focusGroup);
             decl.layout.layoutDirection = CLAY_TOP_TO_BOTTOM;
             CLAY(listId, decl) {
                 int count = 0;
@@ -1980,13 +2016,16 @@ static void rnEmitNode(RNRenderCtx *ctx, int16_t nodeIdx)
         uint8_t myState = ctx->visualState;
 
         if (ctx->inDeviceList) {
-            int32_t tabFocusId = 10000 + (int32_t)nodeIdx * 16 + ctx->deviceSlot;
-            uint8_t act = (n->action != RN_ACTION_NONE) ? n->action : RN_ACTION_SELECT_DEVICE;
-            uint8_t extra = RN_FLAG_FOCUSABLE | (ctx->deviceListFlags & RN_FLAG_AUTO_SELECT);
-            uint8_t isAct = (ctx->menu == ctx->selectedMenu) ? 1 : 0;
-            rnRegisterFocusableEx(tabFocusId, nodeIdx, touchId, n, extra, act, ctx->menu, ctx->focusGroup, isAct);
-            if (tabFocusId == opluiFocusedNode)
-                myState = RN_STATE_FOCUS;
+            const RNStyle *preSt = rnGetNodeStyle(ctx->theme, n, myState);
+            if (!(preSt && preSt->nonFocusable)) {
+                int32_t tabFocusId = 10000 + (int32_t)nodeIdx * 16 + ctx->deviceSlot;
+                uint8_t act = (n->action != RN_ACTION_NONE) ? n->action : RN_ACTION_SELECT_DEVICE;
+                uint8_t extra = RN_FLAG_FOCUSABLE | (ctx->deviceListFlags & RN_FLAG_AUTO_SELECT);
+                uint8_t isAct = (ctx->menu == ctx->selectedMenu) ? 1 : 0;
+                rnRegisterFocusableEx(tabFocusId, nodeIdx, touchId, n, extra, act, ctx->menu, ctx->focusGroup, isAct);
+                if (tabFocusId == opluiFocusedNode)
+                    myState = RN_STATE_FOCUS;
+            }
         } else if (!ctx->inFlatList) {
             menu_list_t *bound = NULL;
             uint8_t isAct = 0;
@@ -1995,24 +2034,25 @@ static void rnEmitNode(RNRenderCtx *ctx, int16_t nodeIdx)
                 bound = rnFindDeviceMenuStrict(ctx->selectedMenu ? ctx->selectedMenu : ctx->menu, n->dataSource);
                 int isVisible = (bound && bound->item && bound->item->visible) ? 1 : 0;
                 int isRecognized = rnIsDeviceRecognized(bound);
-                if ((n->focusFlags & RN_FLAG_HIDE_DISABLED) && !isVisible) {
-                    ctx->depth--;
-                    return;
-                }
-                if ((n->focusFlags & RN_FLAG_HIDE_UNRECOGNIZED) && !isRecognized) {
+                if (!rnDeviceMatchesFilter(n->focusFlags, n->deviceFilter, isVisible, isRecognized)) {
                     ctx->depth--;
                     return;
                 }
                 if (bound && bound == ctx->selectedMenu) {
                     myState = RN_STATE_ACTIVE;
                     isAct = 1;
-                } else if (!isVisible || !isRecognized) {
+                } else if (!isRecognized) {
+                    myState = RN_STATE_UNRECOGNIZED;
+                } else if (!isVisible) {
                     myState = RN_STATE_DISABLED;
                 }
             }
-            rnRegisterFocusableEx((int32_t)nodeIdx, nodeIdx, touchId, n, RN_FLAG_FOCUSABLE, RN_ACTION_NONE, bound, ctx->focusGroup, isAct);
-            if ((int32_t)nodeIdx == opluiFocusedNode)
-                myState = RN_STATE_FOCUS;
+            const RNStyle *preSt = rnGetNodeStyle(ctx->theme, n, myState);
+            if (!(preSt && preSt->nonFocusable)) {
+                rnRegisterFocusableEx((int32_t)nodeIdx, nodeIdx, touchId, n, RN_FLAG_FOCUSABLE, RN_ACTION_NONE, bound, ctx->focusGroup, isAct);
+                if ((int32_t)nodeIdx == opluiFocusedNode)
+                    myState = RN_STATE_FOCUS;
+            }
         }
 
         const RNStyle *tst = rnGetNodeStyle(ctx->theme, n, myState);

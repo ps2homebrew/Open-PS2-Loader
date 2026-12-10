@@ -32,9 +32,16 @@
 #define RN_FLAG_INITIAL_FOCUS     (1u << 1) // Preferred initial focus (hasTVPreferredFocus)
 #define RN_FLAG_HORIZONTAL_MENU   (1u << 2) // Horizontal strip: Left/Right cycle internally, Up/Down escape
 #define RN_FLAG_AUTO_SELECT       (1u << 3) // Device tabs: switch active device immediately on focus
-#define RN_FLAG_HIDE_DISABLED     (1u << 4) // RN_DATA_DEVICES: omit devices disabled in OPL settings
-#define RN_FLAG_HIDE_UNRECOGNIZED (1u << 5) // RN_DATA_DEVICES: omit devices not yet initialized / 0 items
+#define RN_FLAG_HIDE_DISABLED     (1u << 4) // RN_DATA_DEVICES / SELECT_DEVICE: omit devices disabled in OPL settings
+#define RN_FLAG_HIDE_UNRECOGNIZED (1u << 5) // RN_DATA_DEVICES / SELECT_DEVICE: omit devices not recognized in scan
 #define RN_FLAG_FOCUS_RESTORE     (1u << 6) // Container (View/FlatList): restore ACTIVE or last-focused child on entry
+
+// Device filter bitmask (RNNode.deviceFilter, 0 = ALL / use HIDE_* flags; non-zero = explicit include mask)
+#define RN_DEVFILTER_ALL          0x00u
+#define RN_DEVFILTER_ENABLED      (1u << 0) // Devices enabled in OPL settings
+#define RN_DEVFILTER_DISABLED     (1u << 1) // Devices disabled in OPL settings
+#define RN_DEVFILTER_RECOGNIZED   (1u << 2) // Devices recognized / mounted
+#define RN_DEVFILTER_UNRECOGNIZED (1u << 3) // Devices NOT recognized in scan
 
 // Node confirm actions (RNNode.action)
 typedef enum {
@@ -201,7 +208,7 @@ typedef struct __attribute__((packed))
 
     int16_t transitionMs; // -1 = inherit header.animDurationMs, 0 = instant, >0 = custom duration in ms
     uint8_t display;      // RNDisplay (0 = flex, 1 = none)
-    uint8_t stylePad;     // reserved (0), keeps 4-byte alignment (92 bytes total)
+    uint8_t nonFocusable; // 0 = focusable (default), 1 = non-focusable (skip in D-pad navigation)
 } RNStyle;
 
 typedef struct __attribute__((packed))
@@ -270,8 +277,11 @@ typedef struct __attribute__((packed))
     int16_t nextFocusDown;    // Explicit target node index (-1 = auto spatial nav)
     int16_t nextFocusLeft;    // Explicit target node index (-1 = auto spatial nav)
     int16_t nextFocusRight;   // Explicit target node index (-1 = auto spatial nav)
-    int16_t disabledStyleIdx; // Disabled / unrecognized StyleSheet index (-1 = fallback)
-    int16_t focusTargetNode;  // Target node for RN_ACTION_FOCUS_NODE (-1 = none)
+    int16_t disabledStyleIdx;     // Disabled-in-settings StyleSheet index (-1 = fallback)
+    int16_t focusTargetNode;      // Target node for RN_ACTION_FOCUS_NODE (-1 = none)
+    int16_t unrecognizedStyleIdx; // Unrecognized-in-scan StyleSheet index (-1 = fallback to disabledStyleIdx / styleIdx)
+    uint8_t deviceFilter;         // RNDeviceFilter bitmask (0 = ALL / use HIDE_* flags)
+    uint8_t nodePad;              // reserved (0), keeps 4-byte alignment (44 bytes total)
 } RNNode;
 
 /** Initializes the React Native StyleSheet UI runtime */

@@ -93,8 +93,11 @@ All multi-byte integers and floats are **little-endian** (PS2 MIPS R5900), packe
 | `nextFocusDown` | `int16_t` | Explicit target node index on Down (`-1` = auto spatial navigation, `-2` or self = lock) |
 | `nextFocusLeft` | `int16_t` | Explicit target node index on Left (`-1` = auto spatial navigation, `-2` or self = lock) |
 | `nextFocusRight` | `int16_t` | Explicit target node index on Right (`-1` = auto spatial navigation, `-2` or self = lock) |
-| `disabledStyleIdx` | `int16_t` | Disabled/unrecognized `RNStyle[]` index (`-1` = fallback) |
+| `disabledStyleIdx` | `int16_t` | Disabled-in-settings `RNStyle[]` index (`-1` = fallback) |
 | `focusTargetNode` | `int16_t` | Target node index for `RN_ACTION_FOCUS_NODE` (`-1` = none) |
+| `unrecognizedStyleIdx` | `int16_t` | Unrecognized-in-scan `RNStyle[]` index (`-1` = fallback to `disabledStyleIdx` / `styleIdx`) |
+| `deviceFilter` | `uint8_t` | Device filter bitmask (`0`=ALL / honor `HIDE_*` flags; `0x01`=`ENABLED`, `0x02`=`DISABLED`, `0x04`=`RECOGNIZED`, `0x08`=`UNRECOGNIZED` — combine freely) |
+| `nodePad` | `uint8_t` | Padding (`0`, keeps 44-byte node alignment) |
 
 ### Confirm Actions (`RNNodeAction`)
 | Value | Constant | Behavior on Confirm (`gSelectButton`) |
@@ -128,7 +131,7 @@ Exact binary layout (packed, little-endian):
 - **Borders & Visuals (`8 × uint8_t`):** `borderTopWidth`, `borderRightWidth`, `borderBottomWidth`, `borderLeftWidth`, `borderRadius`, `borderRadiusPct` (`0`=px, `1`=% where `50` = circle), `opacity` (`0`=255 opaque, `1..255`), `fontFamily` (`0..15`)
 - **Text & Z (`uint8_t`, `uint8_t`, `int16_t`):** `textAlign` (`0`=left, `1`=center, `2`=right), `numberOfLines` (`0`=wrap, `1`=single line), `zIndex`
 - **Colors (`4 × RNColor` RGBA `uint8_t[4]`):** `backgroundColor`, `borderColor`, `color` (text), `tintColor` (image)
-- **Transitions & Visibility (`int16_t`, `uint8_t`, `uint8_t`):** `transitionMs` (`-1`=inherit `header.animDurationMs`, `0`=instant/no animation, `>0`=custom duration in ms — can differ between `styleIdx` exit and `focusStyleIdx` enter), `display` (`0`=Flex/visible, `1`=None/hidden & removed from layout), `stylePad` (`0`)
+- **Transitions & Visibility (`int16_t`, `uint8_t`, `uint8_t`):** `transitionMs` (`-1`=inherit `header.animDurationMs`, `0`=instant/no animation, `>0`=custom duration in ms — can differ between `styleIdx` exit and `focusStyleIdx` enter), `display` (`0`=Flex/visible, `1`=None/hidden & removed from layout), `nonFocusable` (`0`=focusable default, `1`=skip in D-pad navigation for any focusable component in that state)
 
 ---
 
@@ -138,8 +141,8 @@ OPL-UI includes a lightweight TV-style Focus Manager (max `32` focusable nodes p
 
 1. **Component Separation (React Native-like):**
    - `RN_VIEW`, `RN_IMAGE`, and `RN_TEXT` are **never** focusable and are ignored by directional navigation.
-   - `RN_TOUCHABLE_OPACITY` is the interactive component for buttons, tabs, and `RN_FLATLIST` item templates. It supports 4 visual states (`focus` → `active` → `disabled` → `normal`) and propagates its state to child `RN_TEXT`/`RN_IMAGE`/`RN_VIEW` nodes.
-   - `RN_FLATLIST` with game data (`CURRENT_MENU`, `BDM`, `ETH`, `HDD`, `APPS`) is focusable as a list; `RN_FLATLIST` with `RN_DATA_DEVICES` registers each rendered `RN_TOUCHABLE_OPACITY` tab individually so Left/Right flow across tabs and neighboring buttons seamlessly.
+   - `RN_TOUCHABLE_OPACITY` is the interactive component for buttons, tabs, and `RN_FLATLIST` item templates. It supports 5 visual states (`focus` → `active` → `unrecognized` → `disabled` → `normal`) and propagates its state to child `RN_TEXT`/`RN_IMAGE`/`RN_VIEW` nodes. Any style with `nonFocusable = 1` (`focusable=False`) skips that component in D-pad navigation when in that state.
+   - `RN_FLATLIST` with game data (`CURRENT_MENU`, `BDM`, `ETH`, `HDD`, `APPS`) is focusable as a list; `RN_FLATLIST` with `RN_DATA_DEVICES` (or manual `RN_TOUCHABLE_OPACITY` with `RN_ACTION_SELECT_DEVICE`) supports `deviceFilter` (`ALL`, `ENABLED`, `DISABLED`, `RECOGNIZED`, `UNRECOGNIZED`) and `RN_FLAG_HIDE_DISABLED` / `RN_FLAG_HIDE_UNRECOGNIZED`.
 2. **Initial Focus:**
    - First node with `RN_FLAG_INITIAL_FOCUS` → else first `RN_FLATLIST` → else first focusable node.
 3. **Axis Ownership & Escape:**

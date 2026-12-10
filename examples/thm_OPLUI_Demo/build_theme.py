@@ -62,6 +62,12 @@ FLAG_HIDE_DISABLED = 1 << 4
 FLAG_HIDE_UNRECOGNIZED = 1 << 5
 FLAG_FOCUS_RESTORE = 1 << 6
 
+DEVFILTER_ALL = 0
+DEVFILTER_ENABLED = 1 << 0
+DEVFILTER_DISABLED = 1 << 1
+DEVFILTER_RECOGNIZED = 1 << 2
+DEVFILTER_UNRECOGNIZED = 1 << 3
+
 ACT_NONE = 0
 ACT_RUN_GAME = 1
 ACT_OPEN_INFO = 2
@@ -140,6 +146,7 @@ class ThemeBuilder:
         tint=(0, 0, 0, 0),
         transitionMs=-1,
         display=DISPLAY_FLEX,
+        focusable=True,
     ) -> int:
         idx = len(self.styles)
         packed = struct.pack(
@@ -154,7 +161,7 @@ class ThemeBuilder:
             radius, radiusPct, opacity, font,
             textAlign, numberOfLines, zIndex,
             *bg, *borderCol, *color, *tint,
-            transitionMs, display, 0,
+            transitionMs, display, 0 if focusable else 1,
         )
         assert len(packed) == 92
         self.styles.append(packed)
@@ -171,6 +178,7 @@ class ThemeBuilder:
         focusStyleIdx=-1,
         activeStyleIdx=-1,
         disabledStyleIdx=-1,
+        unrecognizedStyleIdx=-1,
         imageIdx=-1,
         numColumns=1,
         windowSize=0,
@@ -184,6 +192,7 @@ class ThemeBuilder:
         nextLeft=-1,
         nextRight=-1,
         focusTarget=-1,
+        deviceFilter=DEVFILTER_ALL,
         children=None,
     ) -> int:
         idx = len(self.nodes)
@@ -197,6 +206,7 @@ class ThemeBuilder:
             focusStyleIdx=focusStyleIdx,
             activeStyleIdx=activeStyleIdx,
             disabledStyleIdx=disabledStyleIdx,
+            unrecognizedStyleIdx=unrecognizedStyleIdx,
             imageIdx=imageIdx,
             numColumns=numColumns,
             windowSize=windowSize,
@@ -212,6 +222,7 @@ class ThemeBuilder:
             nextLeft=nextLeft,
             nextRight=nextRight,
             focusTarget=focusTarget,
+            deviceFilter=deviceFilter,
         )
         self.nodes.append(node_dict)
         if children:
@@ -253,7 +264,7 @@ class ThemeBuilder:
         node_bytes = bytearray()
         for n in self.nodes:
             p = struct.pack(
-                "<4B8hI4B6h",
+                "<4B8hI4B7hBB",
                 n["type"], n["textSource"], n["imageSource"], n["horizontal"],
                 n["styleIdx"], n["focusStyleIdx"], n["imageIdx"],
                 n["numColumns"], n["windowSize"],
@@ -262,8 +273,9 @@ class ThemeBuilder:
                 n["focusFlags"], n["action"], n["dataSource"], n["activeOpacity"],
                 n["nextUp"], n["nextDown"], n["nextLeft"], n["nextRight"],
                 n["disabledStyleIdx"], n["focusTarget"],
+                n["unrecognizedStyleIdx"], n["deviceFilter"], 0,
             )
-            assert len(p) == 40
+            assert len(p) == 44
             node_bytes.extend(p)
 
         img_bytes = bytearray()

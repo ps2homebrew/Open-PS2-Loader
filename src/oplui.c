@@ -145,6 +145,7 @@ typedef struct
     submenu_list_t *lastItemPtr;
     float scrollOffset;
     float lastListW;
+    float lastListH;
 } RNFlatListAnim;
 
 static RNAnimSlot opluiAnims[OPLUI_MAX_ANIM_SLOTS];
@@ -801,6 +802,8 @@ static void rnFinalizeFocusBounds(void)
                 RNFlatListAnim *la = rnGetFlatListAnim(e->nodeIdx);
                 if (la && e->w > 0.0f)
                     la->lastListW = e->w;
+                if (la && e->h > 0.0f)
+                    la->lastListH = e->h;
             }
         }
         if (e->focusId == opluiFocusedNode)
@@ -1914,7 +1917,8 @@ static void rnEmitNode(RNRenderCtx *ctx, int16_t nodeIdx)
 
         menu_item_t *listMenuItem = (listMenu && listMenu->item) ? listMenu->item : ctx->menu->item;
         submenu_list_t *cur = listMenuItem->current ? listMenuItem->current : listMenuItem->submenu;
-        submenu_list_t *it = n->horizontal
+        int isAnchoredMode = (cols <= 1) && (n->horizontal ? !(n->focusFlags & RN_FLAG_SCROLL_ALT) : ((n->focusFlags & RN_FLAG_SCROLL_ALT) != 0));
+        submenu_list_t *it = isAnchoredMode
                                  ? cur
                                  : (listMenuItem->pagestart ? listMenuItem->pagestart : listMenuItem->submenu);
 
@@ -1955,8 +1959,27 @@ static void rnEmitNode(RNRenderCtx *ctx, int16_t nodeIdx)
                     rowIdx++;
                 }
             }
+        } else if (n->horizontal && !isAnchoredMode) {
+            // Horizontal FlatList in edge scroll mode (windowed, focus moves across visible items)
+            Clay_ElementId listId = CLAY_IDI("RNFlatList", instId);
+            if (!(flSt && flSt->nonFocusable))
+                rnRegisterFocusable(nodeIdx, listId, n, ctx->focusGroup);
+            decl.layout.layoutDirection = CLAY_LEFT_TO_RIGHT;
+            CLAY(listId, decl) {
+                int count = 0;
+                while (it && count < win) {
+                    ctx->item = it;
+                    if (it == listMenuItem->current)
+                        ctx->visualState = isListFocused ? RN_STATE_FOCUS : RN_STATE_ACTIVE;
+                    else
+                        ctx->visualState = RN_STATE_NORMAL;
+                    rnEmitChildren(ctx, n->firstChild);
+                    it = it->next;
+                    count++;
+                }
+            }
         } else if (n->horizontal) {
-            // Horizontal FlatList: smooth scrollOffset + START / CENTER (Freestyle Dash) / END anchor
+            // Horizontal FlatList: anchored smooth scrollOffset + START / CENTER (Freestyle Dash) / END anchor
             RNFlatListAnim *la = rnGetFlatListAnim(nodeIdx);
             float itemW = 110.0f;
             float focusW = itemW;
@@ -2048,6 +2071,109 @@ static void rnEmitNode(RNRenderCtx *ctx, int16_t nodeIdx)
             decl.layout.childAlignment.x = CLAY_ALIGN_X_LEFT;
             decl.clip.horizontal = true;
             decl.clip.childOffset.x = leftOffset;
+            CLAY(listId, decl) {
+                int count = 0;
+                while (it && count < totalToEmit) {
+                    ctx->item = it;
+                    if (it == listMenuItem->current)
+                        ctx->visualState = isListFocused ? RN_STATE_FOCUS : RN_STATE_ACTIVE;
+                    else
+                        ctx->visualState = RN_STATE_NORMAL;
+                    rnEmitChildren(ctx, n->firstChild);
+                    it = it->next;
+                    count++;
+                }
+            }
+        } else if (isAnchoredMode) {
+            // Vertical FlatList: anchored smooth scrollOffset + START / CENTER / END anchor
+            RNFlatListAnim *la = rnGetFlatListAnim(nodeIdx);
+            float itemH = 34.0f;
+            float focusH = itemH;
+            if (n->firstChild >= 0 && n->firstChild < (int16_t)ctx->theme->header.nodeCount) {
+                const RNNode *cn = &ctx->theme->nodes[n->firstChild];
+                const RNStyle *cNorm = rnGetNodeStyle(ctx->theme, cn, RN_STATE_NORMAL);
+                const RNStyle *cFoc = rnGetNodeStyle(ctx->theme, cn, RN_STATE_FOCUS);
+                if (cNorm && cNorm->heightUnit == RN_UNIT_PX && cNorm->height > 0.0f)
+                    itemH = cNorm->height * ((cNorm->scale > 0.0f) ? cNorm->scale : 1.0f);
+                if (cFoc && cFoc->heightUnit == RN_UNIT_PX && cFoc->height > 0.0f)
+                    focusH = cFoc->height * ((cFoc->scale > 0.0f) ? cFoc->scale : 1.0f);
+                else
+                    focusH = itemH;
+            }
+            float gap = flSt ? (float)flSt->gap : 0.0f;
+            float stride = itemH + gap;
+            if (stride < 1.0f)
+                stride = 1.0f;
+
+            float scrollOff = 0.0f;
+            float listH = 0.0f;
+            if (la) {
+                if (la->lastItemPtr && cur && cur != la->lastItemPtr) {
+                    if (la->lastItemPtr->next == cur)
+                        la->scrollOffset += stride;
+                    else if (la->lastItemPtr->prev == cur)
+                        la->scrollOffset -= stride;
+                    else
+                        la->scrollOffset = 0.0f;
+                } else if (!cur) {
+                    la->scrollOffset = 0.0f;
+                }
+                la->lastItemPtr = cur;
+
+                float listRate = ctx->animRate;
+                if (flSt && flSt->transitionMs == 0)
+                    listRate = 1.0f;
+                else if (flSt && flSt->transitionMs > 0)
+                    listRate = rnCalcAnimRate((int)flSt->transitionMs);
+
+                if (listRate >= 0.999f || fabsf(la->scrollOffset) < 0.5f)
+                    la->scrollOffset = 0.0f;
+                else
+                    la->scrollOffset *= (1.0f - listRate);
+
+                scrollOff = la->scrollOffset;
+                listH = la->lastListH;
+            }
+
+            if (listH <= 0.0f)
+                listH = 360.0f;
+
+            float padT = flSt ? (float)flSt->paddingTop : 0.0f;
+            float padB = flSt ? (float)flSt->paddingBottom : 0.0f;
+            float innerH = listH - padT - padB;
+            if (innerH < focusH)
+                innerH = focusH;
+
+            uint8_t justify = flSt ? flSt->justifyContent : RN_ALIGN_START;
+            float anchorY = 0.0f;
+            if (justify == RN_ALIGN_CENTER)
+                anchorY = (innerH - focusH) * 0.5f;
+            else if (justify == RN_ALIGN_END)
+                anchorY = innerH - focusH;
+
+            int maxPrev = (anchorY > 0.0f) ? ((int)((anchorY + stride) / stride) + 1) : ((scrollOff > 0.5f) ? 1 : 0);
+            if (maxPrev > 8)
+                maxPrev = 8;
+
+            int prevCount = 0;
+            it = cur;
+            while (it && it->prev && prevCount < maxPrev) {
+                it = it->prev;
+                prevCount++;
+            }
+
+            float topOffset = anchorY - (float)prevCount * stride + scrollOff;
+            int totalToEmit = prevCount + win + ((scrollOff != 0.0f) ? 1 : 0);
+            if (totalToEmit > 18)
+                totalToEmit = 18;
+
+            Clay_ElementId listId = CLAY_IDI("RNFlatList", instId);
+            if (!(flSt && flSt->nonFocusable))
+                rnRegisterFocusable(nodeIdx, listId, n, ctx->focusGroup);
+            decl.layout.layoutDirection = CLAY_TOP_TO_BOTTOM;
+            decl.layout.childAlignment.y = CLAY_ALIGN_Y_TOP;
+            decl.clip.vertical = true;
+            decl.clip.childOffset.y = topOffset;
             CLAY(listId, decl) {
                 int count = 0;
                 while (it && count < totalToEmit) {

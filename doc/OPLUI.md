@@ -1,6 +1,6 @@
 # OPL-UI Theme Specification (v4 — Clay Layout Engine)
 
-> **Audience:** Theme authors & AI assistants generating `theme.oplui` binary themes (via Python/scripted builders before the standalone compiler is built).
+> **Audience:** Theme authors using the **TypeScript/TSX compiler (`oplui-compiler`)**, as well as developers/tools generating `theme.oplui` v4 binary themes directly.
 
 OPL-UI is a declarative, Flexbox-based UI runtime for Open PS2 Loader powered by **Clay** (`thirdparty/clay.h`) and hardware-accelerated GS primitives in `renderman`.
 
@@ -85,7 +85,7 @@ All multi-byte integers and floats are **little-endian** (PS2 MIPS R5900), packe
 | `nextSibling` | `int16_t` | Next sibling node index (`-1` = none) |
 | `activeStyleIdx` | `int16_t` | Active-without-focus `RNStyle[]` index (e.g., active device tab while browsing games; `-1` = none) |
 | `textOffset` | `uint32_t` | Offset in `stringTable` for static text or attribute key |
-| `focusFlags` | `uint8_t` | Bitmask: `0x01`=`FOCUSABLE`, `0x02`=`INITIAL_FOCUS`, `0x04`=`HORIZONTAL_MENU`, `0x08`=`AUTO_SELECT`, `0x10`=`HIDE_DISABLED`, `0x20`=`HIDE_UNRECOGNIZED`, `0x40`=`FOCUS_RESTORE` |
+| `focusFlags` | `uint8_t` | Bitmask: `0x01`=`FOCUSABLE`, `0x02`=`INITIAL_FOCUS`, `0x04`=`HORIZONTAL_MENU`, `0x08`=`AUTO_SELECT`, `0x10`=`HIDE_DISABLED`, `0x20`=`HIDE_UNRECOGNIZED`, `0x40`=`FOCUS_RESTORE`, `0x80`=`SCROLL_ALT` (Horizontal→edge window, Vertical→anchored scroll) |
 | `action` | `uint8_t` | Action on confirm button (see table below) |
 | `dataSource` | `uint8_t` | For `RN_FLATLIST` / `SELECT_DEVICE`: `0`=CurrentMenu, `1`=BDM(USB), `2`=ETH(SMB), `3`=HDD, `4`=APPS, `5`=Devices (dynamic tabs) |
 | `activeOpacity` | `uint8_t` | `RN_TOUCHABLE_OPACITY` press opacity (`0` or `255` = no fade) |
@@ -132,6 +132,8 @@ Exact binary layout (packed, little-endian):
 - **Text & Z (`uint8_t`, `uint8_t`, `int16_t`):** `textAlign` (`0`=left, `1`=center, `2`=right), `numberOfLines` (`0`=wrap, `1`=single line), `zIndex`
 - **Colors (`4 × RNColor` RGBA `uint8_t[4]`):** `backgroundColor`, `borderColor`, `color` (text), `tintColor` (image)
 - **Transitions & Visibility (`int16_t`, `uint8_t`, `uint8_t`):** `transitionMs` (`-1`=inherit `header.animDurationMs`, `0`=instant/no animation, `>0`=custom duration in ms — can differ between `styleIdx` exit and `focusStyleIdx` enter), `display` (`0`=Flex/visible, `1`=None/hidden & removed from layout), `nonFocusable` (`0`=focusable default, `1`=skip in D-pad navigation for any focusable component in that state)
+
+> **Font Sizing Note:** OPL pre-rasterizes fonts into fixed-size **bitmap fonts** (atlas textures) rather than real-time vector fonts. Smoothly animating `fontSize` is not currently supported; changing text size is done by switching between configured `fontFamily` slots (`0..15`), which results in an instant (stepped) size change.
 
 ---
 
@@ -186,3 +188,22 @@ With `nextFocus* = -1` on all nodes:
 - **Down** from `TopTabs` returns to `GamesRow`.
 - **Down** from `GamesRow` (from *any* game) immediately jumps to `AppsRow`.
 - **Up** from `AppsRow` returns to `GamesRow` on the exact game where you left off.
+
+---
+
+## 7. TypeScript/TSX Compiler & Live Preview (`oplui-compiler`)
+
+Themes can be authored in React Native-style TypeScript/TSX using `oplui-compiler` (`<View>`, `<Text>`, `<Image>`, `<FlatList>`, `<TouchableOpacity>`, `StyleSheet.create()`, `defineTheme()`):
+
+- **CLI Commands:**
+  - `oplui init <themeDir> [--name <ThemeName>]` — scaffolds `theme.tsx`, `package.json` (`npm run dev` / `npm run build`), `tsconfig.json`, `assets/`, and dev-only `preview/games.json`.
+  - `oplui dev [themeDir] [--port 4173]` — browser live preview (`4:3` / `16:9`, `Main` / `Info` / `Settings` dialog mockup, PS2 D-pad + numpad controls, live reload).
+  - `oplui build [themeDir] [--watch] [--no-typecheck]` — runs TypeScript type-checking, validates PNG limits, strips `.png` for `texDiscoverLoad`, generates `dist/theme.oplui` and `dist/conf_theme.cfg`, and copies **only** referenced local assets (ignoring `preview/`).
+  - `oplui inspect <theme.oplui>` — inspects header, counts, and byte-size integrity.
+- **Built-in vs Local Images:**
+  - `<Image builtin="cross" />` references textures embedded inside `OPNPS2LD.ELF` (never copied to `dist/`, full VS Code autocomplete).
+  - `<Image image="assets/hero.png" />` references a local PNG inside the theme folder (can use any filename, even overriding a built-in name).
+- **PS2 PNG Constraints (`src/textures.c`):**
+  - **Format:** `.png` only (`4-bit` indexed `GS_PSM_T4`, `8-bit` indexed `GS_PSM_T8`, `24-bit` RGB `GS_PSM_CT24`, `32-bit` RGBA `GS_PSM_CT32`).
+  - **Dimensions:** `1×1` to `1024×1024` px (PS2 GS hardware limit).
+  - **Per-texture VRAM cap:** `<= 720 × 512 × 4` (`1,474,560` bytes / ~1.4 MB) at load time before `cacheOptimizeTexture()` downscaling/16-bit conversion. Large solid backgrounds (e.g. `854×480`) should use **8-bit indexed PNG** (`~410 KB`).

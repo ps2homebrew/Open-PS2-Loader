@@ -35,6 +35,7 @@
 #define RN_FLAG_HIDE_DISABLED     (1u << 4) // RN_DATA_DEVICES / SELECT_DEVICE: omit devices disabled in OPL settings
 #define RN_FLAG_HIDE_UNRECOGNIZED (1u << 5) // RN_DATA_DEVICES / SELECT_DEVICE: omit devices not recognized in scan
 #define RN_FLAG_FOCUS_RESTORE     (1u << 6) // Container (View/FlatList): restore ACTIVE or last-focused child on entry
+#define RN_FLAG_SCROLL_ALT        (1u << 7) // FlatList scroll mode toggle: Horizontal -> edge window; Vertical -> anchored smooth scroll
 
 // Device filter bitmask (RNNode.deviceFilter, 0 = ALL / use HIDE_* flags; non-zero = explicit include mask)
 #define RN_DEVFILTER_ALL          0x00u

@@ -6,8 +6,12 @@
 
 #include "internal.h"
 
+#define MAX_PATH_ENTRY 128
+#define MAX_DIR_DEPTH 6
+#define MAX_DIR_ENTRY 64
+
 static void cdvdman_trimspaces(char *str);
-static struct dirTocEntry *cdvdman_locatefile(char *name, u32 tocLBA, int tocLength, int layer);
+static struct dirTocEntry *cdvdman_locatefile(const char *name, int layer);
 static int cdvdman_findfile(sceCdlFILE *pcd_file, const char *name, int layer);
 
 // The max lsn/sectors available based on value retrieved from iso. Used for out of bounds checking. Only check if value non zero.
@@ -20,6 +24,17 @@ typedef struct
 } layer_info_t;
 
 static layer_info_t layer_info[2];
+
+typedef struct {
+    u16 parent;
+    u32 lbn;
+    char name[32];
+} path_entry_t;
+
+static path_entry_t path_cache[MAX_PATH_ENTRY];
+static u32 path_table_lba[2];
+static u16 path_table_len;
+static int path_cache_layer = -1;
 
 //-------------------------------------------------------------------------
 static void cdvdman_trimspaces(char *str)
@@ -39,115 +54,189 @@ static void cdvdman_trimspaces(char *str)
     }
 }
 
-//-------------------------------------------------------------------------
-static struct dirTocEntry *cdvdman_locatefile(char *name, u32 tocLBA, int tocLength, int layer)
+static int cdvdman_finddir(const char *name, u16 parent)
 {
-    char cdvdman_dirname[32]; /* Like below, but follow the original SCE limitation of 32-characters.
-                        Some games specify filenames like "\\FILEFILE.EXT;1", which result in a length longer than just 14.
-                        SCE does not perform bounds-checking on this buffer.	*/
-    char cdvdman_curdir[15];  /* Maximum 14 characters: the filename (8) + '.' + extension (3) + ';' + '1'.
-                        Unlike the SCE original which used a 32-character buffer,
-                        we'll assume that ISO9660 disc images are all _strictly_ compliant with ISO9660 level 1.	*/
-    char *p = (char *)name;
-    char *slash;
-    int r, len, filename_len;
+    int i;
+    for (i = 0; i < path_table_len; i++) {
+        if ((path_cache[i].parent == parent) && (strcmp(path_cache[i].name, name) == 0)) {
+            return i + 1;
+        }
+    }
+
+    DPRINTF("cdvdman_finddir %s not found\n", name);
+
+    return -1;
+}
+
+static void cdvdman_cache_path_table(int layer)
+{
+    u8 *p, *sector_end;
+    u8 di_len, name_len;
+    u32 lba;
+    int i;
+
+    path_table_len = 0;
+    path_cache_layer = -1;
+
+    lba = path_table_lba[layer];
+
+    if (lba == 0) {
+        return;
+    }
+
+    if (sceCdRead(lba, 1, cdvdman_buf, NULL) == 0) {
+        DPRINTF("cdvdman_cache_path_table unable to read path table LBA on layer %d\n", layer);
+        return;
+    }
+    sceCdSync(0);
+
+    p = cdvdman_buf;
+    sector_end = cdvdman_buf + 2048;
+    for (i = 0 ; i < MAX_PATH_ENTRY; i++) {
+        if (p >= sector_end) {
+            break;
+        }
+
+        di_len = *p;
+
+        if (di_len == 0u) {
+            break;
+        }
+
+        if (p + 8 + di_len > sector_end) {
+            break;
+        }
+
+        name_len = di_len > 31 ? 31 : di_len;
+
+        memcpy(&(path_cache[i].lbn), &p[0x02], 4);
+        memcpy(&(path_cache[i].parent), &p[0x06], 2);
+
+        memcpy(path_cache[i].name, &p[0x08], name_len);
+        path_cache[i].name[name_len] = '\0';
+
+        p += 8 + di_len + (di_len & 1);
+
+    }
+
+    path_table_len = i;
+    path_cache_layer = i > 0 ? layer : -1; // Force to rebuild cache if empty
+}
+
+//-------------------------------------------------------------------------
+static struct dirTocEntry *cdvdman_locatefile(const char *name, int layer)
+{
+    const char *p, *slash;
+    int parent;
+    u32 lbn;
+    int dir_depth;
     int tocPos;
+    int dir_entry;
+    char curdir[32];
+    char filename[15];
     struct dirTocEntry *tocEntryPointer;
 
-lbl_startlocate:
-    DPRINTF("cdvdman_locatefile start locating %s, layer=%d\n", name, layer);
+    if (path_cache_layer != layer) {
+        DPRINTF("cdvdman_locatefile unable to locate %s: wrong layer in cache\n", name);
+        return NULL;
+    }
 
-    while (*p == '/')
-        p++;
+    if (path_table_len == 0) {
+        DPRINTF("cdvdman_locatefile unable to locate %s: path table cache is empty\n", name);
+        return NULL;
+    }
 
-    while (*p == '\\')
-        p++;
+    if (name[0] != '\\') {
+        DPRINTF("cdvdman_locatefile unable to locate %s: does not start with \\\n", name);
+        return NULL; // Invalid path
+    }
 
-    slash = strchr(p, '/');
-
-    // if the path doesn't contain a '/' then look for a '\'
-    if (!slash)
+    // Look for the directory entry in the cache
+    // Note: parent is defined as 1-based by ISO9660
+    p = name + 1;
+    parent = 0x1;
+    dir_depth = 0;
+    do {
         slash = strchr(p, '\\');
 
-    len = (u32)slash - (u32)p;
-
-    // if a slash was found
-    if (slash != NULL) {
-#ifdef __IOPCORE_DEBUG
-        if (len >= sizeof(cdvdman_dirname)) {
-            DPRINTF("cdvdman_locatefile: segment too long: (%d chars) \"%s\"\n", len, p);
-            asm volatile("break\n");
-        }
-#endif
-
-        // copy the path into main 'dir' var
-        strncpy(cdvdman_dirname, p, len);
-        cdvdman_dirname[len] = 0;
-    } else {
-#ifdef __IOPCORE_DEBUG
-        len = strlen(p);
-
-        if (len >= sizeof(cdvdman_dirname)) {
-            DPRINTF("cdvdman_locatefile: filename too long: (%d chars) \"%s\"\n", len, p);
-            asm volatile("break\n");
-        }
-#endif
-
-        strcpy(cdvdman_dirname, p);
-    }
-
-    while (tocLength > 0) {
-        if (sceCdRead(tocLBA, 1, cdvdman_buf, NULL) == 0)
-            return NULL;
-        sceCdSync(0);
-        DPRINTF("cdvdman_locatefile tocLBA read done\n");
-
-        tocLength -= 2048;
-        tocLBA++;
-
-        tocPos = 0;
-        do {
-            tocEntryPointer = (struct dirTocEntry *)&cdvdman_buf[tocPos];
-
-            if (tocEntryPointer->length == 0)
-                break;
-
-            filename_len = tocEntryPointer->filenameLength;
-            if (filename_len) {
-                strncpy(cdvdman_curdir, tocEntryPointer->filename, filename_len); // copy filename
-                cdvdman_curdir[filename_len] = 0;
-
-#ifdef __IOPCORE_DEBUG
-                DPRINTF("cdvdman_locatefile strcmp %s %s\n", cdvdman_dirname, cdvdman_curdir);
-#endif
-
-                r = strncmp(cdvdman_dirname, cdvdman_curdir, 12);
-                if ((!r) && (!slash)) { // we searched a file so it's found
-                    DPRINTF("cdvdman_locatefile found file! LBA=%d size=%d\n", (int)tocEntryPointer->fileLBA, (int)tocEntryPointer->fileSize);
-                    return tocEntryPointer;
-                } else if ((!r) && (tocEntryPointer->fileProperties & 2)) { // we found it but it's a directory
-                    tocLBA = tocEntryPointer->fileLBA;
-                    tocLength = tocEntryPointer->fileSize;
-                    p = &slash[1];
-
-                    if (!(cdvdman_settings.common.flags & IOPCORE_COMPAT_EMU_DVDDL)) {
-                        int on_dual;
-                        u32 layer1_start;
-                        sceCdReadDvdDualInfo(&on_dual, (unsigned int *)&layer1_start);
-
-                        if (layer)
-                            tocLBA += layer1_start;
-                    }
-
-                    goto lbl_startlocate;
-                } else {
-                    tocPos += (tocEntryPointer->length << 16) >> 16;
-                }
+        if (slash != NULL) {
+            if (dir_depth >= MAX_DIR_DEPTH) {
+                DPRINTF("cdvdman_locatefile max depth reached: %s\n", name);
+                return NULL;
             }
-        } while (tocPos < 2016);
+
+            int len = slash - p;
+            if (len > 31) {
+                parent = -1;
+                break;
+            }
+
+            strncpy(curdir, p, len);
+            curdir[len] = 0;
+
+            parent = cdvdman_finddir(curdir, (u16)parent);
+            p = slash + 1;
+        }
+
+        dir_depth++;
+    } while ((parent >= 0) && (slash != NULL));
+
+    if (parent < 0) {
+        DPRINTF("cdvdman_locatefile %s dir not found\n", name);
+        return NULL;
     }
 
-    DPRINTF("cdvdman_locatefile file not found!!!\n");
+    if ((p[0] == '\0') && (parent == 1)) {
+        DPRINTF("cdvdman_locatefile unable to locate %s: invalid path\n", name);
+        return NULL; // Invalid path
+    }
+
+    lbn = path_cache[parent-1].lbn;
+    if ((layer != 0) && !(cdvdman_settings.common.flags & IOPCORE_COMPAT_EMU_DVDDL)) {
+        int on_dual;
+        u32 layer1_start;
+        sceCdReadDvdDualInfo(&on_dual, (unsigned int *)&layer1_start);
+        lbn += layer1_start;
+    }
+
+    if (sceCdRead(lbn, 1, cdvdman_buf, NULL) == 0) {
+        return NULL;
+    }
+
+    sceCdSync(0);
+
+    DPRINTF("cdvdman_locatefile tocLBA read done\n");
+
+    tocPos = 0;
+    dir_entry = 0;
+    do {
+        tocEntryPointer = (struct dirTocEntry *)&cdvdman_buf[tocPos];
+
+        if (tocEntryPointer->length == 0) {
+            break;
+        }
+
+        int filename_len = tocEntryPointer->filenameLength > 14 ? 14 : tocEntryPointer->filenameLength;
+        if (tocPos + offsetof(struct dirTocEntry, filename) + filename_len > 2048) {
+            break;
+        }
+
+        if (filename_len) {
+            strncpy(filename, tocEntryPointer->filename, filename_len); // copy filename
+            filename[filename_len] = 0;
+
+            if (!strncmp(p, filename, 12)) {
+                DPRINTF("cdvdman_locatefile found file! LBA=%d size=%d\n", (int)tocEntryPointer->fileLBA, (int)tocEntryPointer->fileSize);
+                return tocEntryPointer;
+            }
+        }
+
+        tocPos += (tocEntryPointer->length << 16) >> 16;
+        dir_entry++;
+
+    } while ((tocPos < 2016) && (dir_entry < MAX_DIR_ENTRY));
+
+    DPRINTF("cdvdman_locatefile %s file not found\n", name);
 
     return NULL;
 }
@@ -181,7 +270,11 @@ static int cdvdman_findfile(sceCdlFILE *pcdfile, const char *name, int layer)
         return 0;
     }
 
-    tocEntryPointer = cdvdman_locatefile(cdvdman_filepath, pLayerInfo->rootDirtocLBA, pLayerInfo->rootDirtocLength, layer);
+    if (!!layer != path_cache_layer) {
+        cdvdman_cache_path_table(!!layer);
+    }
+
+    tocEntryPointer = cdvdman_locatefile(cdvdman_filepath, !!layer);
     if (tocEntryPointer == NULL) {
         SignalSema(cdvdman_searchfilesema);
         return 0;
@@ -196,13 +289,17 @@ static int cdvdman_findfile(sceCdlFILE *pcdfile, const char *name, int layer)
     pcdfile->lsn = lsn;
     // Skip Videos: Apply 0 (zero) filesize to PSS videos
     if ((cdvdman_settings.common.flags & IOPCORE_COMPAT_0_SKIP_VIDEOS) &&
+        (strlen(cdvdman_filepath) >= 6) &&
         ((!strncmp(&cdvdman_filepath[strlen(cdvdman_filepath) - 6], ".PSS", 4)) ||
          (!strncmp(&cdvdman_filepath[strlen(cdvdman_filepath) - 6], ".pss", 4))))
         pcdfile->size = 0;
     else
         pcdfile->size = tocEntryPointer->fileSize;
 
-    strcpy(pcdfile->name, strrchr(name, '\\') + 1);
+    u8 filename_len = tocEntryPointer->filenameLength > (sizeof(pcdfile->name) - 1) ?
+                      sizeof(pcdfile->name) - 1 : tocEntryPointer->filenameLength;
+    memcpy(pcdfile->name, tocEntryPointer->filename, filename_len);
+    pcdfile->name[filename_len] = '\0';
 
     DPRINTF("cdvdman_findfile found %s\n", name);
 
@@ -229,6 +326,8 @@ int sceCdLayerSearchFile(sceCdlFILE *fp, const char *name, int layer)
 
 void cdvdman_searchfile_init(void)
 {
+    path_cache_layer = -1;
+
     // Read the volume descriptor
     sceCdRead(16, 1, cdvdman_buf, NULL);
     sceCdSync(0);
@@ -240,6 +339,22 @@ void cdvdman_searchfile_init(void)
     // PVD Volume Space Size field
     mediaLsnCount = *(u32 *)&cdvdman_buf[0x50];
     DPRINTF("cdvdman_searchfile_init mediaLsnCount=%d\n", mediaLsnCount);
+
+    // Path table LBA
+    switch(cdvdman_settings.common.media) {
+        // CD
+        case SCECdPSCD:
+        case SCECdPSCDDA:
+        case SCECdPS2CD:
+        case SCECdPS2CDDA:
+            path_table_lba[0] = *(u32*)&cdvdman_buf[0x8c];
+            break;
+        default: // Assume DVD
+            path_table_lba[0] = 257; // Fixed value by Sony
+            break;
+    }
+
+    path_table_lba[1] = 0;
 
     // DVD DL support
     if (!(cdvdman_settings.common.flags & IOPCORE_COMPAT_EMU_DVDDL)) {
@@ -261,6 +376,9 @@ void cdvdman_searchfile_init(void)
             DPRINTF("cdvdman_searchfile_init DVD9 L1 mediaLsnCount=%d \n", lsn1);
             mediaLsnCount = lsn0 + lsn1 - 16;
             DPRINTF("cdvdman_searchfile_init DVD9 mediaLsnCount=%d\n", mediaLsnCount);
+
+            // Path table LBA (L1)
+            path_table_lba[1] = layer1_start + 257; // Fixed value by Sony
         }
     }
 

@@ -44,6 +44,20 @@
 #define RN_DEVFILTER_RECOGNIZED   (1u << 2) // Devices recognized / mounted
 #define RN_DEVFILTER_UNRECOGNIZED (1u << 3) // Devices NOT recognized in scan
 
+// Global controller shortcut button slots (RNThemeHeader.shortcuts[])
+#define RN_SHORTCUT_CROSS    0
+#define RN_SHORTCUT_CIRCLE   1
+#define RN_SHORTCUT_SQUARE   2
+#define RN_SHORTCUT_TRIANGLE 3
+#define RN_SHORTCUT_START    4
+#define RN_SHORTCUT_SELECT   5
+#define RN_SHORTCUT_L1       6
+#define RN_SHORTCUT_R1       7
+#define RN_SHORTCUT_L2       8
+#define RN_SHORTCUT_R2       9
+#define RN_SHORTCUT_COUNT    10
+#define RN_SHORTCUT_INHERIT  0xFFu // In screenShortcuts[][]: inherit from global header.shortcuts[]
+
 // Node confirm actions (RNNode.action)
 typedef enum {
     RN_ACTION_NONE = 0,
@@ -57,6 +71,7 @@ typedef enum {
     RN_ACTION_DEVICE_TABS,
     RN_ACTION_SELECT_DEVICE, // Select device matching node's dataSource (or bound tab menu)
     RN_ACTION_FOCUS_NODE,    // Move focus to node's focusTargetNode
+    RN_ACTION_BACK,          // Return from Info screen to Main screen
 } RNNodeAction;
 
 // FlatList / device data sources (RNNode.dataSource)
@@ -242,6 +257,12 @@ typedef struct __attribute__((packed))
     int16_t dialogBgImageIdx; // -1 = plasma/default
     uint8_t dialogFontSlot;
     uint8_t dialogFlags;
+
+    // Optional global & per-screen controller shortcuts (RNNodeAction per button; 0 = RN_ACTION_NONE)
+    uint8_t shortcuts[RN_SHORTCUT_COUNT];
+    // Per-screen overrides indexed by OPLUI_SCREEN_* (0xFF = inherit global, 0 = explicitly NONE, >0 = override action)
+    uint8_t screenShortcuts[4][RN_SHORTCUT_COUNT];
+    uint16_t shortcutsPad; // reserved (0), keeps 4-byte alignment (108 bytes total)
 } RNThemeHeader;
 
 typedef struct __attribute__((packed))
@@ -324,6 +345,7 @@ int opluiGetFocusedInfo(uint8_t *outType, uint8_t *outFlags, uint8_t *outAction,
 menu_list_t *opluiGetFocusedDeviceMenu(void);
 int16_t opluiGetFocusedTargetNode(void);
 int opluiMoveFocus(int dir);
+uint8_t opluiGetShortcutAction(int screenType, int shortcutIdx);
 menu_list_t *opluiResolveFlatListMenu(menu_list_t *selectedMenu, uint8_t dataSource);
 
 #endif

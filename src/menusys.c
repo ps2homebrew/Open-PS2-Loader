@@ -1035,10 +1035,113 @@ static void menuStepV(int delta)
     }
 }
 
+static void menuExecOpluiAction(uint8_t fAction, uint8_t fDataSrc)
+{
+    switch (fAction) {
+        case RN_ACTION_RUN_GAME:
+            if (gSelectButton == KEY_CIRCLE)
+                selected_item->item->execCircle(selected_item->item);
+            else
+                selected_item->item->execCross(selected_item->item);
+            break;
+        case RN_ACTION_OPEN_INFO:
+            selected_item->item->execSquare(selected_item->item);
+            break;
+        case RN_ACTION_OPEN_OPTIONS:
+            selected_item->item->execTriangle(selected_item->item);
+            break;
+        case RN_ACTION_OPEN_MENU:
+            menuInitMainMenu();
+            guiSwitchScreen(GUI_SCREEN_MENU);
+            break;
+        case RN_ACTION_REFRESH:
+            selected_item->item->refresh(selected_item->item);
+            break;
+        case RN_ACTION_DEVICE_PREV:
+            menuPrevH();
+            break;
+        case RN_ACTION_DEVICE_NEXT:
+            menuNextH();
+            break;
+        case RN_ACTION_SELECT_DEVICE: {
+            menu_list_t *devMenu = opluiGetFocusedDeviceMenu();
+            if (!devMenu && fDataSrc != RN_DATA_CURRENT_MENU)
+                devMenu = opluiResolveFlatListMenu(selected_item, fDataSrc);
+            if (devMenu && devMenu != selected_item) {
+                selected_item = devMenu;
+                itemConfigId = -1;
+                sfxPlay(SFX_CURSOR);
+            }
+            break;
+        }
+        case RN_ACTION_FOCUS_NODE: {
+            int16_t tgt = opluiGetFocusedTargetNode();
+            if (tgt >= 0) {
+                opluiSetFocusedNode(tgt);
+                sfxPlay(SFX_CURSOR);
+            }
+            break;
+        }
+        case RN_ACTION_BACK:
+            guiSwitchScreen(GUI_SCREEN_MAIN);
+            break;
+        default:
+            break;
+    }
+
+    // Optional post-action focus jump when theme explicitly declares focusTarget on an action button
+    if (fAction != RN_ACTION_NONE && fAction != RN_ACTION_FOCUS_NODE) {
+        int16_t tgt = opluiGetFocusedTargetNode();
+        if (tgt >= 0)
+            opluiSetFocusedNode(tgt);
+    }
+}
+
+static int menuHandleOpluiShortcuts(int screenType, int allowConfirmShortcut)
+{
+    static const struct
+    {
+        int key;
+        int slot;
+        int repeat;
+    } map[RN_SHORTCUT_COUNT] = {
+        {KEY_CROSS, RN_SHORTCUT_CROSS, 0},
+        {KEY_CIRCLE, RN_SHORTCUT_CIRCLE, 0},
+        {KEY_SQUARE, RN_SHORTCUT_SQUARE, 0},
+        {KEY_TRIANGLE, RN_SHORTCUT_TRIANGLE, 0},
+        {KEY_START, RN_SHORTCUT_START, 0},
+        {KEY_SELECT, RN_SHORTCUT_SELECT, 0},
+        {KEY_L1, RN_SHORTCUT_L1, 1},
+        {KEY_R1, RN_SHORTCUT_R1, 1},
+        {KEY_L2, RN_SHORTCUT_L2, 0},
+        {KEY_R2, RN_SHORTCUT_R2, 0},
+    };
+
+    for (int i = 0; i < RN_SHORTCUT_COUNT; i++) {
+        if (!allowConfirmShortcut && map[i].key == gSelectButton)
+            continue;
+        uint8_t act = opluiGetShortcutAction(screenType, map[i].slot);
+        if (act == RN_ACTION_NONE)
+            continue;
+        int pressed = map[i].repeat ? getKey(map[i].key) : getKeyOn(map[i].key);
+        if (pressed) {
+            menuExecOpluiAction(act, RN_DATA_CURRENT_MENU);
+            return 1;
+        }
+    }
+    return 0;
+}
+
 void menuHandleInputMain()
 {
-    // Generic declarative Focus Manager (active whenever a theme.oplui screen defines focusable nodes)
-    if (opluiHasFocusables()) {
+    // Declarative OPL-UI screen: only D-pad navigation + explicit Confirm actions + explicit theme shortcuts
+    item_list_t *curList = (selected_item && selected_item->item) ? (item_list_t *)selected_item->item->userdata : NULL;
+    int mainScreenType = (curList && curList->mode == APP_MODE) ? OPLUI_SCREEN_APPS_MAIN : OPLUI_SCREEN_MAIN;
+    if (opluiHasScreen(mainScreenType)) {
+        if (!opluiHasFocusables()) {
+            menuHandleOpluiShortcuts(mainScreenType, 1);
+            return;
+        }
         uint8_t fType = RN_VIEW, fFlags = 0, fAction = RN_ACTION_NONE, fHoriz = 0, fDataSrc = RN_DATA_CURRENT_MENU;
         int16_t fCols = 1;
         if (opluiGetFocusedInfo(&fType, &fFlags, &fAction, &fHoriz, &fCols, &fDataSrc)) {
@@ -1116,28 +1219,14 @@ void menuHandleInputMain()
                     }
                 }
 
-                // Action buttons on focused FlatList
-                if (getKeyOn(KEY_CROSS)) {
-                    selected_item->item->execCross(selected_item->item);
-                } else if (getKeyOn(KEY_TRIANGLE)) {
-                    selected_item->item->execTriangle(selected_item->item);
-                } else if (getKeyOn(KEY_CIRCLE)) {
-                    selected_item->item->execCircle(selected_item->item);
-                } else if (getKeyOn(KEY_SQUARE)) {
-                    selected_item->item->execSquare(selected_item->item);
-                } else if (getKeyOn(KEY_START)) {
-                    menuInitMainMenu();
-                    guiSwitchScreen(GUI_SCREEN_MENU);
-                } else if (getKeyOn(KEY_SELECT)) {
-                    selected_item->item->refresh(selected_item->item);
-                } else if (getKey(KEY_L1)) {
-                    menuPrevH();
-                } else if (getKey(KEY_R1)) {
-                    menuNextH();
-                } else if (getKeyOn(KEY_L2)) {
-                    menuFirstPage();
-                } else if (getKeyOn(KEY_R2)) {
-                    menuLastPage();
+                // Explicit confirm action or declared global/screen shortcuts on focused FlatList
+                if (getKeyOn(gSelectButton)) {
+                    if (fAction != RN_ACTION_NONE)
+                        menuExecOpluiAction(fAction, fDataSrc);
+                    else
+                        menuHandleOpluiShortcuts(mainScreenType, 1);
+                } else {
+                    menuHandleOpluiShortcuts(mainScreenType, 0);
                 }
                 return;
             }
@@ -1154,9 +1243,14 @@ void menuHandleInputMain()
                 } else if (getKey(KEY_DOWN)) {
                     if (opluiMoveFocus(OPLUI_DIR_DOWN))
                         sfxPlay(SFX_CURSOR);
-                } else if (getKeyOn(KEY_START)) {
-                    menuInitMainMenu();
-                    guiSwitchScreen(GUI_SCREEN_MENU);
+                } else if (getKeyOn(gSelectButton)) {
+                    int16_t tgt = opluiGetFocusedTargetNode();
+                    if (tgt >= 0) {
+                        opluiSetFocusedNode(tgt);
+                        sfxPlay(SFX_CURSOR);
+                    }
+                } else {
+                    menuHandleOpluiShortcuts(mainScreenType, 0);
                 }
                 return;
             }
@@ -1187,180 +1281,47 @@ void menuHandleInputMain()
             }
 
             if (getKeyOn(gSelectButton)) {
-                switch (fAction) {
-                    case RN_ACTION_RUN_GAME:
-                        if (gSelectButton == KEY_CIRCLE)
-                            selected_item->item->execCircle(selected_item->item);
-                        else
-                            selected_item->item->execCross(selected_item->item);
-                        break;
-                    case RN_ACTION_OPEN_INFO:
-                        selected_item->item->execSquare(selected_item->item);
-                        break;
-                    case RN_ACTION_OPEN_OPTIONS:
-                        selected_item->item->execTriangle(selected_item->item);
-                        break;
-                    case RN_ACTION_OPEN_MENU:
-                        menuInitMainMenu();
-                        guiSwitchScreen(GUI_SCREEN_MENU);
-                        break;
-                    case RN_ACTION_REFRESH:
-                        selected_item->item->refresh(selected_item->item);
-                        break;
-                    case RN_ACTION_DEVICE_PREV:
-                        menuPrevH();
-                        break;
-                    case RN_ACTION_DEVICE_NEXT:
-                        menuNextH();
-                        break;
-                    case RN_ACTION_SELECT_DEVICE: {
-                        menu_list_t *devMenu = opluiGetFocusedDeviceMenu();
-                        if (!devMenu && fDataSrc != RN_DATA_CURRENT_MENU)
-                            devMenu = opluiResolveFlatListMenu(selected_item, fDataSrc);
-                        if (devMenu && devMenu != selected_item) {
-                            selected_item = devMenu;
-                            itemConfigId = -1;
-                            sfxPlay(SFX_CURSOR);
-                        }
-                        break;
-                    }
-                    case RN_ACTION_FOCUS_NODE: {
-                        int16_t tgt = opluiGetFocusedTargetNode();
-                        if (tgt >= 0) {
-                            opluiSetFocusedNode(tgt);
-                            sfxPlay(SFX_CURSOR);
-                        }
-                        break;
-                    }
-                    default:
-                        break;
-                }
-            } else if (getKeyOn(KEY_START)) {
-                menuInitMainMenu();
-                guiSwitchScreen(GUI_SCREEN_MENU);
-            } else if (getKey(KEY_L1)) {
-                menuPrevH();
-            } else if (getKey(KEY_R1)) {
-                menuNextH();
+                if (fAction != RN_ACTION_NONE)
+                    menuExecOpluiAction(fAction, fDataSrc);
+                else
+                    menuHandleOpluiShortcuts(mainScreenType, 1);
+            } else {
+                menuHandleOpluiShortcuts(mainScreenType, 0);
             }
-            return;
         }
+        return;
     }
 
-    int navMode = opluiGetNavMode();
-
-    if (navMode == OPLUI_NAV_HORIZONTAL) {
-        if (opluiIsTabsFocused()) {
-            if (getKey(KEY_LEFT)) {
-                menuPrevH();
-            } else if (getKey(KEY_RIGHT)) {
-                menuNextH();
-            } else if (getKey(KEY_DOWN) || getKeyOn(gSelectButton)) {
-                opluiSetTabsFocused(0);
-                sfxPlay(SFX_CURSOR);
-            } else if (getKeyOn(KEY_START)) {
-                opluiSetTabsFocused(0);
-                menuInitMainMenu();
-                guiSwitchScreen(GUI_SCREEN_MENU);
-            }
-            return;
-        }
-
-        if (getKey(KEY_LEFT)) {
-            menuPrevV();
-        } else if (getKey(KEY_RIGHT)) {
-            menuNextV();
-        } else if (getKey(KEY_UP)) {
-            opluiSetTabsFocused(1);
-            sfxPlay(SFX_CURSOR);
-        } else if (getKeyOn(KEY_CROSS)) {
-            selected_item->item->execCross(selected_item->item);
-        } else if (getKeyOn(KEY_TRIANGLE)) {
-            selected_item->item->execTriangle(selected_item->item);
-        } else if (getKeyOn(KEY_CIRCLE)) {
-            selected_item->item->execCircle(selected_item->item);
-        } else if (getKeyOn(KEY_SQUARE)) {
-            selected_item->item->execSquare(selected_item->item);
-        } else if (getKeyOn(KEY_START)) {
-            menuInitMainMenu();
-            guiSwitchScreen(GUI_SCREEN_MENU);
-        } else if (getKeyOn(KEY_SELECT)) {
-            selected_item->item->refresh(selected_item->item);
-        } else if (getKey(KEY_L1)) {
-            menuPrevH();
-        } else if (getKey(KEY_R1)) {
-            menuNextH();
-        } else if (getKeyOn(KEY_L2)) {
-            menuFirstPage();
-        } else if (getKeyOn(KEY_R2)) {
-            menuLastPage();
-        }
-    } else if (navMode == OPLUI_NAV_GRID) {
-        int cols = opluiGetGridColumns();
-        if (cols < 1)
-            cols = 4;
-        if (getKey(KEY_LEFT)) {
-            menuPrevV();
-        } else if (getKey(KEY_RIGHT)) {
-            menuNextV();
-        } else if (getKey(KEY_UP)) {
-            menuStepV(-cols);
-        } else if (getKey(KEY_DOWN)) {
-            menuStepV(cols);
-        } else if (getKeyOn(KEY_CROSS)) {
-            selected_item->item->execCross(selected_item->item);
-        } else if (getKeyOn(KEY_TRIANGLE)) {
-            selected_item->item->execTriangle(selected_item->item);
-        } else if (getKeyOn(KEY_CIRCLE)) {
-            selected_item->item->execCircle(selected_item->item);
-        } else if (getKeyOn(KEY_SQUARE)) {
-            selected_item->item->execSquare(selected_item->item);
-        } else if (getKeyOn(KEY_START)) {
-            menuInitMainMenu();
-            guiSwitchScreen(GUI_SCREEN_MENU);
-        } else if (getKeyOn(KEY_SELECT)) {
-            selected_item->item->refresh(selected_item->item);
-        } else if (getKey(KEY_L1)) {
-            menuPrevH();
-        } else if (getKey(KEY_R1)) {
-            menuNextH();
-        } else if (getKeyOn(KEY_L2)) {
-            menuFirstPage();
-        } else if (getKeyOn(KEY_R2)) {
-            menuLastPage();
-        }
-    } else {
-        if (getKey(KEY_LEFT)) {
-            menuPrevH();
-        } else if (getKey(KEY_RIGHT)) {
-            menuNextH();
-        } else if (getKey(KEY_UP)) {
-            menuPrevV();
-        } else if (getKey(KEY_DOWN)) {
-            menuNextV();
-        } else if (getKeyOn(KEY_CROSS)) {
-            selected_item->item->execCross(selected_item->item);
-        } else if (getKeyOn(KEY_TRIANGLE)) {
-            selected_item->item->execTriangle(selected_item->item);
-        } else if (getKeyOn(KEY_CIRCLE)) {
-            selected_item->item->execCircle(selected_item->item);
-        } else if (getKeyOn(KEY_SQUARE)) {
-            selected_item->item->execSquare(selected_item->item);
-        } else if (getKeyOn(KEY_START)) {
-            // reinit main menu - show/hide items valid in the active context
-            menuInitMainMenu();
-            guiSwitchScreen(GUI_SCREEN_MENU);
-        } else if (getKeyOn(KEY_SELECT)) {
-            selected_item->item->refresh(selected_item->item);
-        } else if (getKey(KEY_L1)) {
-            menuPrevPage();
-        } else if (getKey(KEY_R1)) {
-            menuNextPage();
-        } else if (getKeyOn(KEY_L2)) { // home
-            menuFirstPage();
-        } else if (getKeyOn(KEY_R2)) { // end
-            menuLastPage();
-        }
+    if (getKey(KEY_LEFT)) {
+        menuPrevH();
+    } else if (getKey(KEY_RIGHT)) {
+        menuNextH();
+    } else if (getKey(KEY_UP)) {
+        menuPrevV();
+    } else if (getKey(KEY_DOWN)) {
+        menuNextV();
+    } else if (getKeyOn(KEY_CROSS)) {
+        selected_item->item->execCross(selected_item->item);
+    } else if (getKeyOn(KEY_TRIANGLE)) {
+        selected_item->item->execTriangle(selected_item->item);
+    } else if (getKeyOn(KEY_CIRCLE)) {
+        selected_item->item->execCircle(selected_item->item);
+    } else if (getKeyOn(KEY_SQUARE)) {
+        selected_item->item->execSquare(selected_item->item);
+    } else if (getKeyOn(KEY_START)) {
+        // reinit main menu - show/hide items valid in the active context
+        menuInitMainMenu();
+        guiSwitchScreen(GUI_SCREEN_MENU);
+    } else if (getKeyOn(KEY_SELECT)) {
+        selected_item->item->refresh(selected_item->item);
+    } else if (getKey(KEY_L1)) {
+        menuPrevPage();
+    } else if (getKey(KEY_R1)) {
+        menuNextPage();
+    } else if (getKeyOn(KEY_L2)) { // home
+        menuFirstPage();
+    } else if (getKeyOn(KEY_R2)) { // end
+        menuLastPage();
     }
 
     // Last Played Auto Start
@@ -1413,6 +1374,13 @@ void menuRenderInfo(void)
 
 void menuHandleInputInfo()
 {
+    item_list_t *curList = (selected_item && selected_item->item) ? (item_list_t *)selected_item->item->userdata : NULL;
+    int infoScreenType = (curList && curList->mode == APP_MODE) ? OPLUI_SCREEN_APPS_INFO : OPLUI_SCREEN_INFO;
+    if (opluiHasScreen(infoScreenType)) {
+        if (menuHandleOpluiShortcuts(infoScreenType, 1))
+            return;
+    }
+
     if (getKeyOn(KEY_CROSS)) {
         if (gSelectButton == KEY_CIRCLE)
             guiSwitchScreen(GUI_SCREEN_MAIN);

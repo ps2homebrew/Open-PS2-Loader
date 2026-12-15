@@ -62,6 +62,9 @@ All multi-byte integers and floats are **little-endian** (PS2 MIPS R5900), packe
 | `dialogBgImageIdx` | `int16_t` | Index into `RNImageEntry` for Settings/Dialog BG (`-1` = plasma). |
 | `dialogFontSlot` | `uint8_t` | Font slot `0..15` for Settings/Dialogs. |
 | `dialogFlags` | `uint8_t` | Bitmask enabling the dialog colors/overlay above. |
+| `shortcuts` | `uint8_t[10]` | Optional global controller shortcuts (`RNNodeAction` per button: `0`=Cross, `1`=Circle, `2`=Square, `3`=Triangle, `4`=Start, `5`=Select, `6`=L1, `7`=R1, `8`=L2, `9`=R2; `0`=`RN_ACTION_NONE` default). |
+| `screenShortcuts` | `uint8_t[4][10]` | Optional per-screen shortcut overrides indexed by `OPLUI_SCREEN_*` (`0xFF`=inherit global `shortcuts`, `0`=explicitly disable `NONE` on this screen, `>0`=override `RNNodeAction`). |
+| `shortcutsPad` | `uint16_t` | Padding (`0`, keeps 108-byte header alignment). |
 
 > **Safe Dialog Styling:** Dialog/Settings positions, sizes, and texts are intentionally fixed in `src/dia.c` and `src/menusys.c` so custom themes cannot break configuration screens.
 
@@ -94,7 +97,7 @@ All multi-byte integers and floats are **little-endian** (PS2 MIPS R5900), packe
 | `nextFocusLeft` | `int16_t` | Explicit target node index on Left (`-1` = auto spatial navigation, `-2` or self = lock) |
 | `nextFocusRight` | `int16_t` | Explicit target node index on Right (`-1` = auto spatial navigation, `-2` or self = lock) |
 | `disabledStyleIdx` | `int16_t` | Disabled-in-settings `RNStyle[]` index (`-1` = fallback) |
-| `focusTargetNode` | `int16_t` | Target node index for `RN_ACTION_FOCUS_NODE` (`-1` = none) |
+| `focusTargetNode` | `int16_t` | Optional target node index to focus after executing `action` (or for `RN_ACTION_FOCUS_NODE`; `-1` = keep focus on current node) |
 | `unrecognizedStyleIdx` | `int16_t` | Unrecognized-in-scan `RNStyle[]` index (`-1` = fallback to `disabledStyleIdx` / `styleIdx`) |
 | `nodePad` | `uint16_t` | Padding (`0`, keeps 44-byte node alignment) |
 
@@ -112,6 +115,7 @@ All multi-byte integers and floats are **little-endian** (PS2 MIPS R5900), packe
 | `8` | `RN_ACTION_DEVICE_TABS` | Single-pill device switcher (Left/Right switch devices; Up/Down jump out) |
 | `9` | `RN_ACTION_SELECT_DEVICE` | Selects the device bound to this tab/button without moving focus away |
 | `10` | `RN_ACTION_FOCUS_NODE` | Moves focus directly to `focusTargetNode` |
+| `11` | `RN_ACTION_BACK` | Returns from Info screen to Main screen |
 
 ---
 
@@ -153,7 +157,8 @@ OPL-UI includes a lightweight TV-style Focus Manager (max `32` focusable nodes p
    - **Vertical `RN_FLATLIST` (`horizontal = 0`, `numColumns <= 1`):** Up/Down browse games (escaping on top/bottom edges); **Left/Right jump** to neighbor focusables (or switch devices if none exist).
    - **Grid `RN_FLATLIST` (`numColumns > 1`):** All 4 directions browse cells and escape at grid edges.
    - **Single-pill Device Switcher (`RN_ACTION_DEVICE_TABS` or `RN_FLAG_HORIZONTAL_MENU`):** Left/Right switch devices; Up/Down jump out immediately.
-   - **Standard `RN_PRESSABLE` (dynamic device tabs, buttons, 2×2 cards):** All 4 directions move freely via the Focus Manager; Confirm triggers `action` (without forcing focus downward). Adding `RN_FLAG_AUTO_SELECT` on a `RN_DATA_DEVICES` list switches devices immediately as focus moves across tabs.
+   - **Explicit Actions Only (No Implicit Legacy Shortcuts):** In `theme.oplui` screens, physical buttons have no hardcoded legacy actions; only the configured Confirm button (`gSelectButton`) executes the focused element's declared `action` (and optionally moves focus to `focusTargetNode` if set). Classic `conf_theme.cfg` themes keep all original shortcuts untouched.
+   - **Standard `RN_PRESSABLE` (dynamic device tabs, buttons, 2×2 cards):** All 4 directions move freely via the Focus Manager; Confirm triggers `action` (keeping focus on the button unless `focusTargetNode` is explicitly set). Adding `RN_FLAG_AUTO_SELECT` on a `RN_DATA_DEVICES` list or `SELECT_DEVICE` tab switches devices immediately as focus moves across tabs without jumping focus away.
 4. **Target Resolution (2 layers):**
    - **Explicit:** If `nextFocusUp/Down/Left/Right >= 0`, jump directly to that `nodeIdx` (use `-2` / `RN_FOCUS_LOCK` or the node's own index to lock movement in that direction).
    - **Automatic Spatial Navigation (`-1`):** Uses Clay's computed bounding boxes `(x, y, w, h)` with span-aware perpendicular distance (`perp = 0` when aligned within a wide candidate's `[x, x+w]` or `[y, y+h]` span) and edge-to-edge primary distance (`score = primaryDist + 4.0 * perpDist`). Left/Right navigation requires vertical band overlap so row ends stop naturally instead of jumping to distant rows.

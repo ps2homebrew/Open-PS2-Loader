@@ -168,6 +168,7 @@ static RNFocusEntry opluiFocusables[OPLUI_MAX_FOCUSABLES];
 static int opluiFocusableCount = 0;
 static int32_t opluiFocusedNode = -1;
 static int opluiFocusScreenType = -1;
+static int16_t opluiFocusRootNode = -1;
 static RNFocusGroupMem opluiGroupMem[OPLUI_MAX_FOCUS_GROUPS];
 static int opluiGroupMemCount = 0;
 
@@ -678,6 +679,7 @@ void opluiResetFocus(void)
     opluiFocusableCount = 0;
     opluiFocusedNode = -1;
     opluiFocusScreenType = -1;
+    opluiFocusRootNode = -1;
     opluiGroupMemCount = 0;
     opluiTabsFocused = 0;
     memset(opluiAnims, 0, sizeof(opluiAnims));
@@ -795,7 +797,23 @@ static void rnRegisterFocusableEx(int32_t focusId, int16_t nodeIdx, Clay_Element
 
 static void rnRegisterFocusable(int16_t nodeIdx, Clay_ElementId clayId, const RNNode *n, int16_t focusGroup)
 {
-    rnRegisterFocusableEx((int32_t)nodeIdx, nodeIdx, clayId, n, 0, RN_ACTION_NONE, NULL, focusGroup, 0);
+    uint8_t act = n->action;
+    int16_t focusTgt = n->focusTargetNode;
+    // For FlatList, if the list itself has no explicit action, inherit the declared action/focusTarget from its first child item template
+    if (n->type == RN_FLATLIST && act == RN_ACTION_NONE && gTheme && gTheme->opluiTheme) {
+        const RNThemeData *td = (const RNThemeData *)gTheme->opluiTheme;
+        if (n->firstChild >= 0 && n->firstChild < (int16_t)td->header.nodeCount) {
+            const RNNode *ch = &td->nodes[n->firstChild];
+            if (ch->action != RN_ACTION_NONE) {
+                act = ch->action;
+                if (focusTgt < 0)
+                    focusTgt = ch->focusTargetNode;
+            }
+        }
+    }
+    rnRegisterFocusableEx((int32_t)nodeIdx, nodeIdx, clayId, n, 0, act, NULL, focusGroup, 0);
+    if (opluiFocusableCount > 0 && opluiFocusables[opluiFocusableCount - 1].focusId == (int32_t)nodeIdx)
+        opluiFocusables[opluiFocusableCount - 1].focusTargetNode = focusTgt;
 }
 
 static void rnFinalizeFocusBounds(void)
@@ -995,6 +1013,19 @@ int opluiMoveFocus(int dir)
         }
     }
     return 0;
+}
+
+uint8_t opluiGetShortcutAction(int screenType, int shortcutIdx)
+{
+    if (!gTheme || !gTheme->opluiTheme || shortcutIdx < 0 || shortcutIdx >= RN_SHORTCUT_COUNT)
+        return RN_ACTION_NONE;
+    const RNThemeData *td = (const RNThemeData *)gTheme->opluiTheme;
+    if (screenType >= 0 && screenType < 4) {
+        uint8_t scrAct = td->header.screenShortcuts[screenType][shortcutIdx];
+        if (scrAct != RN_SHORTCUT_INHERIT)
+            return scrAct;
+    }
+    return td->header.shortcuts[shortcutIdx];
 }
 
 static menu_list_t *rnFindDeviceMenuStrict(menu_list_t *selectedMenu, uint8_t dataSource)
@@ -1892,8 +1923,9 @@ static void rnEmitNode(RNRenderCtx *ctx, int16_t nodeIdx)
             CLAY(CLAY_IDI("RNDevList", instId), decl)
             {
                 int slot = 0;
+                int rawIdx = 0;
                 int maxWin = (n->windowSize > 0) ? n->windowSize : 16;
-                for (menu_list_t *m = head; m && slot < maxWin; m = m->next) {
+                for (menu_list_t *m = head; m && slot < maxWin; m = m->next, rawIdx++) {
                     if (!m->item)
                         continue;
                     int isVisible = m->item->visible ? 1 : 0;
@@ -1904,7 +1936,7 @@ static void rnEmitNode(RNRenderCtx *ctx, int16_t nodeIdx)
                     ctx->menu = m;
                     ctx->inDeviceList = 1;
                     ctx->deviceListFlags = n->focusFlags;
-                    ctx->deviceSlot = slot;
+                    ctx->deviceSlot = rawIdx;
                     if (m == ctx->selectedMenu)
                         ctx->visualState = RN_STATE_SELECTED;
                     else if (!isRecognized)
@@ -2447,9 +2479,12 @@ void opluiRenderScreen(int screenType, menu_list_t *selectedMenu, config_set_t *
     opluiStrPoolNext = 0;
     opluiImgCmdNext = 0;
     opluiFocusableCount = 0;
-    if (opluiFocusScreenType != screenType) {
+    if (opluiFocusRootNode != rootIdx) {
+        opluiFocusRootNode = rootIdx;
         opluiFocusScreenType = screenType;
         opluiFocusedNode = -1;
+    } else {
+        opluiFocusScreenType = screenType;
     }
 
     Clay_SetCurrentContext(opluiContext);

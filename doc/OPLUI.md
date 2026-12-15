@@ -206,9 +206,10 @@ Themes can be authored in React Native-style TypeScript/TSX using `oplui-compile
   - `oplui dev [themeDir] [--port 4173]` — browser live preview (`4:3` / `16:9`, `Main` / `Info` / `Settings` dialog mockup, PS2 D-pad + numpad controls, live reload).
   - `oplui build [themeDir] [--watch] [--no-typecheck]` — runs TypeScript type-checking, validates PNG limits, strips `.png` for `texDiscoverLoad`, generates `dist/theme.oplui` and `dist/conf_theme.cfg`, and copies **only** referenced local assets (ignoring `preview/`).
   - `oplui inspect <theme.oplui>` — inspects header, counts, and byte-size integrity.
-- **Built-in vs Local Images:**
+- **Built-in vs Local Images & Device Icons:**
   - `<Image builtin="cross" />` references textures embedded inside `OPNPS2LD.ELF` (never copied to `dist/`, full VS Code autocomplete).
-  - `<Image image="assets/hero.png" />` references a local PNG inside the theme folder (can use any filename, even overriding a built-in name).
+  - `<Image image="assets/hero.png" />` (`RN_IMG_THEME`, `imageSource = 0`) loads `<themePath><name>` via `texDiscoverLoad` with **any filename** (and falls back to OPL's internal texture table via `texLookupInternalTexId()` if no local file matches). Ideal for fixed/manual tabs or custom UI graphics.
+  - **Dynamic Device Icons (`RN_IMG_DEVICE_ICON`, `imageSource = 7`):** resolves `menu->item->icon_id` via `thmGetTexture()`, so overrides in the theme folder **must** use OPL's fixed filenames from `src/textures.c`: `app.png` (`APP_ICON`, singular), `usb_bd.png` (`USB_ICON`), `usb.png` (`BDM_ICON` fallback), `m4s_bd.png` (`MX4SIO_ICON`), `ilk_bd.png` (`ILINK_ICON`), `hdd_bd.png` (`HDD_BD_ICON`), `hdd.png` (`HDD_ICON`), and `eth.png` (`ETH_ICON`). *(For Info-screen `#Media`, `APP_MEDIA` uses `APP.png`.)*
 - **PS2 PNG Constraints (`src/textures.c`):**
   - **Format:** `.png` only (`4-bit` indexed `GS_PSM_T4`, `8-bit` indexed `GS_PSM_T8`, `24-bit` RGB `GS_PSM_CT24`, `32-bit` RGBA `GS_PSM_CT32`).
   - **Dimensions:** `1×1` to `1024×1024` px (PS2 GS hardware limit).

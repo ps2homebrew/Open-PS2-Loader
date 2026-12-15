@@ -37,11 +37,11 @@ I_QueryBootMode
 loadcore_IMPORTS_end
 
 sysclib_IMPORTS_start
+I_strcmp
 I_strcpy
 I_strlen
 I_strncmp
 I_strchr
-I_strrchr
 I_strstr
 I_strncpy
 I_sprintf

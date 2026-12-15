@@ -71,10 +71,10 @@ typedef enum {
 
 // Core React Native components
 typedef enum {
-    RN_VIEW = 0, // Pure layout container (never focusable)
-    RN_TEXT,     // Text (supports bg, border, padding, overflow, textAlign)
-    RN_IMAGE,    // Image (wrap in Pressable to make interactive)
-    RN_FLATLIST, // Virtualized list/grid/carousel of games or device tabs
+    RN_VIEW = 0,  // Pure layout container (never focusable)
+    RN_TEXT,      // Text (supports bg, border, padding, overflow, textAlign)
+    RN_IMAGE,     // Image (wrap in Pressable to make interactive)
+    RN_FLATLIST,  // Virtualized list/grid/carousel of games or device tabs
     RN_PRESSABLE, // Interactive focusable/pressable component (5 visual states)
 } RNComponentType;
 
@@ -179,14 +179,14 @@ typedef struct __attribute__((packed))
     uint16_t gap;
     uint16_t lineHeight;
 
-    uint8_t widthUnit;       // RNUnit
-    uint8_t heightUnit;      // RNUnit
-    uint8_t flexDirection;   // RNFlexDirection
-    uint8_t justifyContent;  // RNAlign
-    uint8_t alignItems;      // RNAlign
-    uint8_t position;        // RNPosition
-    uint8_t overflow;        // RNOverflow
-    uint8_t resizeMode;      // RNResizeMode
+    uint8_t widthUnit;      // RNUnit
+    uint8_t heightUnit;     // RNUnit
+    uint8_t flexDirection;  // RNFlexDirection
+    uint8_t justifyContent; // RNAlign
+    uint8_t alignItems;     // RNAlign
+    uint8_t position;       // RNPosition
+    uint8_t overflow;       // RNOverflow
+    uint8_t resizeMode;     // RNResizeMode
 
     uint8_t borderTopWidth;
     uint8_t borderRightWidth;
@@ -256,10 +256,10 @@ typedef struct __attribute__((packed))
     uint8_t imageSource; // RNImageSource
     uint8_t horizontal;  // FlatList horizontal prop (0 = vertical, 1 = horizontal)
 
-    int16_t styleIdx;         // Normal StyleSheet index (-1 = default)
-    int16_t focusStyleIdx;    // Focused StyleSheet index (-1 = fallback)
-    int16_t imageIdx;         // Theme image index or fallback (-1 = none)
-    int16_t numColumns;       // FlatList numColumns (default 1)
+    int16_t styleIdx;      // Normal StyleSheet index (-1 = default)
+    int16_t focusStyleIdx; // Focused StyleSheet index (-1 = fallback)
+    int16_t imageIdx;      // Theme image index or fallback (-1 = none)
+    int16_t numColumns;    // FlatList numColumns (default 1)
 
     int16_t windowSize;       // FlatList visible items count
     int16_t firstChild;       // Tree child index (-1 = none)

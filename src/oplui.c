@@ -21,7 +21,10 @@
 
 #define CLAY_DISABLE_SIMD
 #define CLAY_IMPLEMENTATION
+#pragma GCC diagnostic push
+#pragma GCC diagnostic ignored "-Wunused-variable"
 #include "thirdparty/clay.h"
+#pragma GCC diagnostic pop
 
 #define OPLUI_MAX_ELEMENTS        128
 #define OPLUI_MAX_TEXT_WORDS      320
@@ -1756,7 +1759,7 @@ static void rnEmitNode(RNRenderCtx *ctx, int16_t nodeIdx)
 
     if (n->type == RN_TEXT) {
         Clay_String txt = rnResolveText(ctx, n->textSource, n->textOffset);
-        RNColor col = st ? st->color : (RNColor){255, 255, 255, 255};
+        RNColor col = st ? st->color : (RNColor) {255, 255, 255, 255};
         uint8_t op = 255;
         uint8_t fnt = st ? st->fontFamily : 0;
         uint16_t lh = (st && st->lineHeight > 0) ? st->lineHeight : OPLUI_DEFAULT_LINE_HEIGHT;
@@ -1791,14 +1794,15 @@ static void rnEmitNode(RNRenderCtx *ctx, int16_t nodeIdx)
                 tdecl.layout.childAlignment.x = CLAY_ALIGN_X_CENTER;
             else if (st && st->textAlign == 2)
                 tdecl.layout.childAlignment.x = CLAY_ALIGN_X_RIGHT;
-            CLAY(CLAY_IDI("RNTextBox", instId), tdecl) {
+            CLAY(CLAY_IDI("RNTextBox", instId), tdecl)
+            {
                 CLAY_TEXT(txt, CLAY_TEXT_CONFIG({
-                    .textColor = rnColorToClay(col, op),
-                    .fontId = fnt,
-                    .lineHeight = lh,
-                    .wrapMode = wrap ? CLAY_TEXT_WRAP_WORDS : CLAY_TEXT_WRAP_NONE,
-                    .textAlignment = tAlign,
-                }));
+                                   .textColor = rnColorToClay(col, op),
+                                   .fontId = fnt,
+                                   .lineHeight = lh,
+                                   .wrapMode = wrap ? CLAY_TEXT_WRAP_WORDS : CLAY_TEXT_WRAP_NONE,
+                                   .textAlignment = tAlign,
+                               }));
             }
         } else {
             float tRate = rnGetStyleAnimRate(st, ctx->animRate);
@@ -1808,12 +1812,12 @@ static void rnEmitNode(RNRenderCtx *ctx, int16_t nodeIdx)
             if (sl)
                 sl->lastFrame = opluiAnimFrame;
             CLAY_TEXT(txt, CLAY_TEXT_CONFIG({
-                .textColor = rnColorToClay(col, op),
-                .fontId = fnt,
-                .lineHeight = lh,
-                .wrapMode = wrap ? CLAY_TEXT_WRAP_WORDS : CLAY_TEXT_WRAP_NONE,
-                .textAlignment = tAlign,
-            }));
+                               .textColor = rnColorToClay(col, op),
+                               .fontId = fnt,
+                               .lineHeight = lh,
+                               .wrapMode = wrap ? CLAY_TEXT_WRAP_WORDS : CLAY_TEXT_WRAP_NONE,
+                               .textAlignment = tAlign,
+                           }));
         }
         return;
     }
@@ -1885,7 +1889,8 @@ static void rnEmitNode(RNRenderCtx *ctx, int16_t nodeIdx)
             ctx->opacity = effOpF;
 
             decl.layout.layoutDirection = n->horizontal ? CLAY_LEFT_TO_RIGHT : CLAY_TOP_TO_BOTTOM;
-            CLAY(CLAY_IDI("RNDevList", instId), decl) {
+            CLAY(CLAY_IDI("RNDevList", instId), decl)
+            {
                 int slot = 0;
                 int maxWin = (n->windowSize > 0) ? n->windowSize : 16;
                 for (menu_list_t *m = head; m && slot < maxWin; m = m->next) {
@@ -1938,9 +1943,7 @@ static void rnEmitNode(RNRenderCtx *ctx, int16_t nodeIdx)
         menu_item_t *listMenuItem = (listMenu && listMenu->item) ? listMenu->item : ctx->menu->item;
         submenu_list_t *cur = listMenuItem->current ? listMenuItem->current : listMenuItem->submenu;
         int isAnchoredMode = (cols <= 1) && (n->horizontal ? !(n->focusFlags & RN_FLAG_SCROLL_ALT) : ((n->focusFlags & RN_FLAG_SCROLL_ALT) != 0));
-        submenu_list_t *it = isAnchoredMode
-                                 ? cur
-                                 : (listMenuItem->pagestart ? listMenuItem->pagestart : listMenuItem->submenu);
+        submenu_list_t *it = isAnchoredMode ? cur : (listMenuItem->pagestart ? listMenuItem->pagestart : listMenuItem->submenu);
 
         menu_list_t *savedMenu = ctx->menu;
         submenu_list_t *savedItem = ctx->item;
@@ -1956,17 +1959,19 @@ static void rnEmitNode(RNRenderCtx *ctx, int16_t nodeIdx)
             if (!(flSt && flSt->nonFocusable))
                 rnRegisterFocusable(nodeIdx, gridId, n, ctx->focusGroup);
             decl.layout.layoutDirection = CLAY_TOP_TO_BOTTOM;
-            CLAY(gridId, decl) {
+            CLAY(gridId, decl)
+            {
                 int count = 0;
                 int rowIdx = 0;
                 while (it && count < win) {
                     CLAY(CLAY_IDI("RNGridRow", instId * 32u + (uint32_t)rowIdx), {
-                        .layout = {
-                            .sizing = {CLAY_SIZING_GROW(0), CLAY_SIZING_FIT(0)},
-                            .childGap = flSt ? flSt->gap : 8,
-                            .layoutDirection = CLAY_LEFT_TO_RIGHT,
-                        },
-                    }) {
+                                                                                     .layout = {
+                                                                                         .sizing = {CLAY_SIZING_GROW(0), CLAY_SIZING_FIT(0)},
+                                                                                         .childGap = flSt ? flSt->gap : 8,
+                                                                                         .layoutDirection = CLAY_LEFT_TO_RIGHT,
+                                                                                     },
+                                                                                 })
+                    {
                         for (int c = 0; c < cols && it && count < win; c++) {
                             ctx->item = it;
                             if (it == listMenuItem->current)
@@ -1987,7 +1992,8 @@ static void rnEmitNode(RNRenderCtx *ctx, int16_t nodeIdx)
             if (!(flSt && flSt->nonFocusable))
                 rnRegisterFocusable(nodeIdx, listId, n, ctx->focusGroup);
             decl.layout.layoutDirection = CLAY_LEFT_TO_RIGHT;
-            CLAY(listId, decl) {
+            CLAY(listId, decl)
+            {
                 int count = 0;
                 while (it && count < win) {
                     ctx->item = it;
@@ -2093,7 +2099,8 @@ static void rnEmitNode(RNRenderCtx *ctx, int16_t nodeIdx)
             decl.layout.childAlignment.x = CLAY_ALIGN_X_LEFT;
             decl.clip.horizontal = true;
             decl.clip.childOffset.x = leftOffset;
-            CLAY(listId, decl) {
+            CLAY(listId, decl)
+            {
                 int count = 0;
                 while (it && count < totalToEmit) {
                     ctx->item = it;
@@ -2196,7 +2203,8 @@ static void rnEmitNode(RNRenderCtx *ctx, int16_t nodeIdx)
             decl.layout.childAlignment.y = CLAY_ALIGN_Y_TOP;
             decl.clip.vertical = true;
             decl.clip.childOffset.y = topOffset;
-            CLAY(listId, decl) {
+            CLAY(listId, decl)
+            {
                 int count = 0;
                 while (it && count < totalToEmit) {
                     ctx->item = it;
@@ -2214,7 +2222,8 @@ static void rnEmitNode(RNRenderCtx *ctx, int16_t nodeIdx)
             if (!(flSt && flSt->nonFocusable))
                 rnRegisterFocusable(nodeIdx, listId, n, ctx->focusGroup);
             decl.layout.layoutDirection = CLAY_TOP_TO_BOTTOM;
-            CLAY(listId, decl) {
+            CLAY(listId, decl)
+            {
                 int count = 0;
                 while (it && count < win) {
                     ctx->item = it;
@@ -2290,7 +2299,8 @@ static void rnEmitNode(RNRenderCtx *ctx, int16_t nodeIdx)
         float savedOpacity = ctx->opacity;
         ctx->visualState = myState;
         ctx->opacity = effOpF;
-        CLAY(touchId, decl) {
+        CLAY(touchId, decl)
+        {
             rnEmitChildren(ctx, n->firstChild);
         }
         ctx->visualState = savedState;
@@ -2303,7 +2313,8 @@ static void rnEmitNode(RNRenderCtx *ctx, int16_t nodeIdx)
             ctx->focusGroup = nodeIdx;
         ctx->opacity = effOpF;
         Clay_ElementId viewId = CLAY_IDI("RNView", instId);
-        CLAY(viewId, decl) {
+        CLAY(viewId, decl)
+        {
             rnEmitChildren(ctx, n->firstChild);
         }
         ctx->focusGroup = savedGroup;
@@ -2442,7 +2453,7 @@ void opluiRenderScreen(int screenType, menu_list_t *selectedMenu, config_set_t *
     }
 
     Clay_SetCurrentContext(opluiContext);
-    Clay_SetLayoutDimensions((Clay_Dimensions){(float)logicalW, (float)logicalH});
+    Clay_SetLayoutDimensions((Clay_Dimensions) {(float)logicalW, (float)logicalH});
     Clay_BeginLayout();
 
     RNRenderCtx ctx;
@@ -2482,9 +2493,11 @@ static void rnDefaultImage(uint32_t id, GSTEXTURE *tex, image_texture_t *overlay
     cmd->borderRadiusPct = 0;
 
     CLAY(CLAY_IDI("DefRNImg", id), {
-        .layout = {.sizing = {CLAY_SIZING_FIXED(w), CLAY_SIZING_FIXED(h)}},
-        .custom = {.customData = cmd},
-    }) {}
+                                       .layout = {.sizing = {CLAY_SIZING_FIXED(w), CLAY_SIZING_FIXED(h)}},
+                                       .custom = {.customData = cmd},
+                                   })
+    {
+    }
 }
 
 // Default OPL main screen built 100% on View, Text, Image, FlatList + StyleSheet,
@@ -2561,57 +2574,61 @@ void opluiRenderDefaultMain(menu_list_t *selectedMenu, config_set_t *itemConfig)
         ((items_list_t *)gTheme->itemsList->extended)->displayedItems = visibleRows;
 
     Clay_SetCurrentContext(opluiContext);
-    Clay_SetLayoutDimensions((Clay_Dimensions){(float)logicalW, (float)logicalH});
+    Clay_SetLayoutDimensions((Clay_Dimensions) {(float)logicalW, (float)logicalH});
     Clay_BeginLayout();
 
     // <View style={styles.screen}>
     CLAY(CLAY_ID("Screen"), {
-        .layout = {
-            .sizing = {CLAY_SIZING_FIXED((float)logicalW), CLAY_SIZING_FIXED((float)logicalH)},
-            .padding = {36, 12, 34, 12},
-            .childGap = 6,
-            .layoutDirection = CLAY_TOP_TO_BOTTOM,
-        },
-    }) {
+                                .layout = {
+                                    .sizing = {CLAY_SIZING_FIXED((float)logicalW), CLAY_SIZING_FIXED((float)logicalH)},
+                                    .padding = {36, 12, 34, 12},
+                                    .childGap = 6,
+                                    .layoutDirection = CLAY_TOP_TO_BOTTOM,
+                                },
+                            })
+    {
         // <View style={styles.mainRow}> (height 330px: plenty of room for 16 * 19px = 304px without cutting!)
         CLAY(CLAY_ID("MainRow"), {
-            .layout = {
-                .sizing = {CLAY_SIZING_GROW(0), CLAY_SIZING_FIXED(330)},
-                .childGap = 12,
-                .layoutDirection = CLAY_LEFT_TO_RIGHT,
-            },
-        }) {
+                                     .layout = {
+                                         .sizing = {CLAY_SIZING_GROW(0), CLAY_SIZING_FIXED(330)},
+                                         .childGap = 12,
+                                         .layoutDirection = CLAY_LEFT_TO_RIGHT,
+                                     },
+                                 })
+        {
             // <FlatList style={styles.gameList} />
             CLAY(CLAY_ID("GameFlatList"), {
-                .layout = {
-                    .sizing = {CLAY_SIZING_GROW(0), CLAY_SIZING_GROW(0)},
-                    .childGap = 0,
-                    .layoutDirection = CLAY_TOP_TO_BOTTOM,
-                },
-            }) {
+                                              .layout = {
+                                                  .sizing = {CLAY_SIZING_GROW(0), CLAY_SIZING_GROW(0)},
+                                                  .childGap = 0,
+                                                  .layoutDirection = CLAY_TOP_TO_BOTTOM,
+                                              },
+                                          })
+            {
                 submenu_list_t *it = menuItem->pagestart ? menuItem->pagestart : menuItem->submenu;
                 if (!it) {
                     CLAY_TEXT(rnPoolString(_l(_STR_NO_ITEMS)), CLAY_TEXT_CONFIG({
-                        .textColor = rnColorToClay(colText, 255),
-                        .fontId = 0,
-                        .lineHeight = 19,
-                    }));
+                                                                   .textColor = rnColorToClay(colText, 255),
+                                                                   .fontId = 0,
+                                                                   .lineHeight = 19,
+                                                               }));
                 } else {
                     int idx = 0;
                     while (it && idx < visibleRows) {
                         int isSel = (it == cur);
                         CLAY(CLAY_IDI("FlatItem", idx), {
-                            .layout = {
-                                .sizing = {CLAY_SIZING_GROW(0), CLAY_SIZING_FIXED(19)},
-                                .childAlignment = {.y = CLAY_ALIGN_Y_CENTER},
-                            },
-                        }) {
+                                                            .layout = {
+                                                                .sizing = {CLAY_SIZING_GROW(0), CLAY_SIZING_FIXED(19)},
+                                                                .childAlignment = {.y = CLAY_ALIGN_Y_CENTER},
+                                                            },
+                                                        })
+                        {
                             CLAY_TEXT(rnPoolString(submenuItemGetText(&it->item)), CLAY_TEXT_CONFIG({
-                                .textColor = rnColorToClay(isSel ? colSel : colText, 255),
-                                .fontId = 0,
-                                .lineHeight = 18,
-                                .wrapMode = CLAY_TEXT_WRAP_NONE,
-                            }));
+                                                                                       .textColor = rnColorToClay(isSel ? colSel : colText, 255),
+                                                                                       .fontId = 0,
+                                                                                       .lineHeight = 18,
+                                                                                       .wrapMode = CLAY_TEXT_WRAP_NONE,
+                                                                                   }));
                         }
                         it = it->next;
                         idx++;
@@ -2623,21 +2640,23 @@ void opluiRenderDefaultMain(menu_list_t *selectedMenu, config_set_t *itemConfig)
             // When Cover Art is ON: Isometric cover + disc at bottom-left of cover + Game ID below
             // When Cover Art is OFF: Game ID aligned flush to the right edge at the same top height
             CLAY(CLAY_ID("RightPane"), {
-                .layout = {
-                    .sizing = {CLAY_SIZING_FIXED(gEnableArt ? 195.0f : 150.0f), CLAY_SIZING_GROW(0)},
-                    .padding = {0, 4, 14, 0},
-                    .childGap = 10,
-                    .childAlignment = {.x = gEnableArt ? CLAY_ALIGN_X_CENTER : CLAY_ALIGN_X_RIGHT, .y = CLAY_ALIGN_Y_TOP},
-                    .layoutDirection = CLAY_TOP_TO_BOTTOM,
-                },
-            }) {
+                                           .layout = {
+                                               .sizing = {CLAY_SIZING_FIXED(gEnableArt ? 195.0f : 150.0f), CLAY_SIZING_GROW(0)},
+                                               .padding = {0, 4, 14, 0},
+                                               .childGap = 10,
+                                               .childAlignment = {.x = gEnableArt ? CLAY_ALIGN_X_CENTER : CLAY_ALIGN_X_RIGHT, .y = CLAY_ALIGN_Y_TOP},
+                                               .layoutDirection = CLAY_TOP_TO_BOTTOM,
+                                           },
+                                       })
+            {
                 if (gEnableArt && coverTex && coverTex->Mem) {
                     CLAY(CLAY_ID("CoverWrap"), {
-                        .layout = {
-                            .sizing = {CLAY_SIZING_FIXED(180.0f), CLAY_SIZING_FIXED(256.0f)},
-                            .childAlignment = {.x = CLAY_ALIGN_X_CENTER, .y = CLAY_ALIGN_Y_CENTER},
-                        },
-                    }) {
+                                                   .layout = {
+                                                       .sizing = {CLAY_SIZING_FIXED(180.0f), CLAY_SIZING_FIXED(256.0f)},
+                                                       .childAlignment = {.x = CLAY_ALIGN_X_CENTER, .y = CLAY_ALIGN_Y_CENTER},
+                                                   },
+                                               })
+                    {
                         rnDefaultImage(1, coverTex, coverOverlay, 180.0f, 256.0f, RN_RESIZE_CONTAIN);
 
                         // Disc image floating on bottom-left corner of the cover
@@ -2650,15 +2669,17 @@ void opluiRenderDefaultMain(menu_list_t *selectedMenu, config_set_t *itemConfig)
                                 discCmd->resizeMode = RN_RESIZE_CONTAIN;
                                 // In logical square-pixel space, case.png is always 256px wide centered in 180px CoverWrap (left edge = -38)
                                 CLAY(CLAY_ID("DefDisc"), {
-                                    .layout = {.sizing = {CLAY_SIZING_FIXED(76.0f), CLAY_SIZING_FIXED(76.0f)}},
-                                    .floating = {
-                                        .attachTo = CLAY_ATTACH_TO_PARENT,
-                                        .attachPoints = {.element = CLAY_ATTACH_POINT_CENTER_CENTER, .parent = CLAY_ATTACH_POINT_LEFT_BOTTOM},
-                                        .offset = {-38.0f, -12.0f},
-                                        .zIndex = 5,
-                                    },
-                                    .custom = {.customData = discCmd},
-                                }) {}
+                                                             .layout = {.sizing = {CLAY_SIZING_FIXED(76.0f), CLAY_SIZING_FIXED(76.0f)}},
+                                                             .floating = {
+                                                                 .attachTo = CLAY_ATTACH_TO_PARENT,
+                                                                 .attachPoints = {.element = CLAY_ATTACH_POINT_CENTER_CENTER, .parent = CLAY_ATTACH_POINT_LEFT_BOTTOM},
+                                                                 .offset = {-38.0f, -12.0f},
+                                                                 .zIndex = 5,
+                                                             },
+                                                             .custom = {.customData = discCmd},
+                                                         })
+                                {
+                                }
                             }
                         }
                     }
@@ -2666,55 +2687,58 @@ void opluiRenderDefaultMain(menu_list_t *selectedMenu, config_set_t *itemConfig)
 
                 if (gameIdText[0] != '\0') {
                     CLAY_TEXT(rnPoolString(gameIdText), CLAY_TEXT_CONFIG({
-                        .textColor = rnColorToClay(colText, 255),
-                        .fontId = 0,
-                        .lineHeight = 18,
-                    }));
+                                                            .textColor = rnColorToClay(colText, 255),
+                                                            .fontId = 0,
+                                                            .lineHeight = 18,
+                                                        }));
                 }
             }
         }
 
         // <View style={styles.deviceIconBar}> (Classic OPL: centered right above the bottom buttons, native aspect!)
         CLAY(CLAY_ID("DeviceIconBar"), {
-            .layout = {
-                .sizing = {CLAY_SIZING_GROW(0), CLAY_SIZING_FIXED(56)},
-                .childAlignment = {.x = CLAY_ALIGN_X_CENTER, .y = CLAY_ALIGN_Y_CENTER},
-                .layoutDirection = CLAY_LEFT_TO_RIGHT,
-            },
-        }) {
+                                           .layout = {
+                                               .sizing = {CLAY_SIZING_GROW(0), CLAY_SIZING_FIXED(56)},
+                                               .childAlignment = {.x = CLAY_ALIGN_X_CENTER, .y = CLAY_ALIGN_Y_CENTER},
+                                               .layoutDirection = CLAY_LEFT_TO_RIGHT,
+                                           },
+                                       })
+        {
             if (devIcon && devIcon->Mem)
                 rnDefaultImage(3, devIcon, NULL, 160.0f, 52.0f, RN_RESIZE_CENTER);
         }
 
         // <View style={styles.hintsBar}> (Compact centered action hints at bottom)
         CLAY(CLAY_ID("HintsBar"), {
-            .layout = {
-                .sizing = {CLAY_SIZING_GROW(0), CLAY_SIZING_FIXED(26)},
-                .childGap = 8,
-                .childAlignment = {.x = CLAY_ALIGN_X_CENTER, .y = CLAY_ALIGN_Y_CENTER},
-                .layoutDirection = CLAY_LEFT_TO_RIGHT,
-            },
-        }) {
+                                      .layout = {
+                                          .sizing = {CLAY_SIZING_GROW(0), CLAY_SIZING_FIXED(26)},
+                                          .childGap = 8,
+                                          .childAlignment = {.x = CLAY_ALIGN_X_CENTER, .y = CLAY_ALIGN_Y_CENTER},
+                                          .layoutDirection = CLAY_LEFT_TO_RIGHT,
+                                      },
+                                  })
+        {
             menu_hint_item_t *h = menuItem->hints;
             int hIdx = 0;
             while (h && hIdx < 6) {
                 GSTEXTURE *hIcon = (h->icon_id >= 0) ? thmGetTexture((unsigned int)h->icon_id) : NULL;
                 CLAY(CLAY_IDI("HintItem", hIdx), {
-                    .layout = {
-                        .sizing = {CLAY_SIZING_FIT(0), CLAY_SIZING_FIXED(20)},
-                        .childGap = 3,
-                        .childAlignment = {.y = CLAY_ALIGN_Y_CENTER},
-                        .layoutDirection = CLAY_LEFT_TO_RIGHT,
-                    },
-                }) {
+                                                     .layout = {
+                                                         .sizing = {CLAY_SIZING_FIT(0), CLAY_SIZING_FIXED(20)},
+                                                         .childGap = 3,
+                                                         .childAlignment = {.y = CLAY_ALIGN_Y_CENTER},
+                                                         .layoutDirection = CLAY_LEFT_TO_RIGHT,
+                                                     },
+                                                 })
+                {
                     if (hIcon && hIcon->Mem)
                         rnDefaultImage((uint32_t)(10 + hIdx), hIcon, NULL, 16.0f, 16.0f, RN_RESIZE_CONTAIN);
 
                     CLAY_TEXT(rnPoolString(_l(h->text_id)), CLAY_TEXT_CONFIG({
-                        .textColor = rnColorToClay(colText, 255),
-                        .fontId = 0,
-                        .lineHeight = 18,
-                    }));
+                                                                .textColor = rnColorToClay(colText, 255),
+                                                                .fontId = 0,
+                                                                .lineHeight = 18,
+                                                            }));
                 }
                 h = h->next;
                 hIdx++;
@@ -2871,75 +2895,81 @@ void opluiRenderDefaultInfo(menu_list_t *selectedMenu, config_set_t *itemConfig)
     RNColor colText = rnGStoColor(gTheme->textColor);
 
     Clay_SetCurrentContext(opluiContext);
-    Clay_SetLayoutDimensions((Clay_Dimensions){(float)logicalW, (float)logicalH});
+    Clay_SetLayoutDimensions((Clay_Dimensions) {(float)logicalW, (float)logicalH});
     Clay_BeginLayout();
 
     // <View style={styles.infoScreen}>
     CLAY(CLAY_ID("InfoScreen"), {
-        .layout = {
-            .sizing = {CLAY_SIZING_FIXED((float)logicalW), CLAY_SIZING_FIXED((float)logicalH)},
-            .padding = {33, 33, 28, 12},
-            .childGap = 6,
-            .layoutDirection = CLAY_TOP_TO_BOTTOM,
-        },
-    }) {
+                                    .layout = {
+                                        .sizing = {CLAY_SIZING_FIXED((float)logicalW), CLAY_SIZING_FIXED((float)logicalH)},
+                                        .padding = {33, 33, 28, 12},
+                                        .childGap = 6,
+                                        .layoutDirection = CLAY_TOP_TO_BOTTOM,
+                                    },
+                                })
+    {
         // <View style={styles.metaRow}> (Metadata left + Device badge top-right)
         CLAY(CLAY_ID("InfoMetaRow"), {
-            .layout = {
-                .sizing = {CLAY_SIZING_GROW(0), CLAY_SIZING_FIXED(190)},
-                .childGap = 8,
-                .layoutDirection = CLAY_LEFT_TO_RIGHT,
-            },
-        }) {
+                                         .layout = {
+                                             .sizing = {CLAY_SIZING_GROW(0), CLAY_SIZING_FIXED(190)},
+                                             .childGap = 8,
+                                             .layoutDirection = CLAY_LEFT_TO_RIGHT,
+                                         },
+                                     })
+        {
             CLAY(CLAY_ID("InfoMetaCol"), {
-                .layout = {
-                    .sizing = {CLAY_SIZING_GROW(0), CLAY_SIZING_GROW(0)},
-                    .childGap = 0,
-                    .layoutDirection = CLAY_TOP_TO_BOTTOM,
-                },
-            }) {
+                                             .layout = {
+                                                 .sizing = {CLAY_SIZING_GROW(0), CLAY_SIZING_GROW(0)},
+                                                 .childGap = 0,
+                                                 .layoutDirection = CLAY_TOP_TO_BOTTOM,
+                                             },
+                                         })
+            {
                 const char *labels[5] = {"Title:", "Genre:", "Release:", "Developer:", "Size:"};
                 const char *keys[5] = {"Title", "Genre", "Release", "Developer", "#Size"};
                 const char *suffixes[5] = {NULL, NULL, NULL, NULL, "MiB"};
                 for (int i = 0; i < 5; i++) {
                     CLAY(CLAY_IDI("InfoLine", i), {
-                        .layout = {
-                            .sizing = {CLAY_SIZING_GROW(0), CLAY_SIZING_FIXED(19)},
-                            .childAlignment = {.y = CLAY_ALIGN_Y_CENTER},
-                        },
-                    }) {
+                                                      .layout = {
+                                                          .sizing = {CLAY_SIZING_GROW(0), CLAY_SIZING_FIXED(19)},
+                                                          .childAlignment = {.y = CLAY_ALIGN_Y_CENTER},
+                                                      },
+                                                  })
+                    {
                         CLAY_TEXT(rnFormatInfoAttr(itemConfig, labels[i], keys[i], suffixes[i]), CLAY_TEXT_CONFIG({
-                            .textColor = rnColorToClay(colText, 255),
-                            .fontId = 0,
-                            .lineHeight = 18,
-                            .wrapMode = CLAY_TEXT_WRAP_NONE,
-                        }));
+                                                                                                     .textColor = rnColorToClay(colText, 255),
+                                                                                                     .fontId = 0,
+                                                                                                     .lineHeight = 18,
+                                                                                                     .wrapMode = CLAY_TEXT_WRAP_NONE,
+                                                                                                 }));
                     }
                 }
 
                 // Description (wrapped up to ~80px)
                 CLAY(CLAY_ID("InfoDesc"), {
-                    .layout = {
-                        .sizing = {CLAY_SIZING_GROW(0), CLAY_SIZING_FIXED(84)},
-                        .childAlignment = {.y = CLAY_ALIGN_Y_TOP},
-                    },
-                }) {
+                                              .layout = {
+                                                  .sizing = {CLAY_SIZING_GROW(0), CLAY_SIZING_FIXED(84)},
+                                                  .childAlignment = {.y = CLAY_ALIGN_Y_TOP},
+                                              },
+                                          })
+                {
                     CLAY_TEXT(rnFormatInfoAttr(itemConfig, "Description:", "Description", NULL), CLAY_TEXT_CONFIG({
-                        .textColor = rnColorToClay(colText, 255),
-                        .fontId = 0,
-                        .lineHeight = 18,
-                        .wrapMode = CLAY_TEXT_WRAP_WORDS,
-                    }));
+                                                                                                     .textColor = rnColorToClay(colText, 255),
+                                                                                                     .fontId = 0,
+                                                                                                     .lineHeight = 18,
+                                                                                                     .wrapMode = CLAY_TEXT_WRAP_WORDS,
+                                                                                                 }));
                 }
             }
 
             if (deviceTex && deviceTex->Mem) {
                 CLAY(CLAY_ID("InfoDeviceWrap"), {
-                    .layout = {
-                        .sizing = {CLAY_SIZING_FIXED(56), CLAY_SIZING_FIXED(40)},
-                        .childAlignment = {.x = CLAY_ALIGN_X_RIGHT, .y = CLAY_ALIGN_Y_TOP},
-                    },
-                }) {
+                                                    .layout = {
+                                                        .sizing = {CLAY_SIZING_FIXED(56), CLAY_SIZING_FIXED(40)},
+                                                        .childAlignment = {.x = CLAY_ALIGN_X_RIGHT, .y = CLAY_ALIGN_Y_TOP},
+                                                    },
+                                                })
+                {
                     rnDefaultImage(30, deviceTex, NULL, 48.0f, 32.0f, RN_RESIZE_CONTAIN);
                 }
             }
@@ -2947,20 +2977,22 @@ void opluiRenderDefaultInfo(menu_list_t *selectedMenu, config_set_t *itemConfig)
 
         // <View style={styles.badgesRow}> (Media/Format/Vmode/Aspect/Scan + Rating stars)
         CLAY(CLAY_ID("InfoBadgesRow"), {
-            .layout = {
-                .sizing = {CLAY_SIZING_GROW(0), CLAY_SIZING_FIXED(26)},
-                .childAlignment = {.y = CLAY_ALIGN_Y_CENTER},
-                .layoutDirection = CLAY_LEFT_TO_RIGHT,
-            },
-        }) {
+                                           .layout = {
+                                               .sizing = {CLAY_SIZING_GROW(0), CLAY_SIZING_FIXED(26)},
+                                               .childAlignment = {.y = CLAY_ALIGN_Y_CENTER},
+                                               .layoutDirection = CLAY_LEFT_TO_RIGHT,
+                                           },
+                                       })
+        {
             CLAY(CLAY_ID("InfoBadgesLeft"), {
-                .layout = {
-                    .sizing = {CLAY_SIZING_FIT(0), CLAY_SIZING_FIXED(24)},
-                    .childGap = 13,
-                    .childAlignment = {.y = CLAY_ALIGN_Y_CENTER},
-                    .layoutDirection = CLAY_LEFT_TO_RIGHT,
-                },
-            }) {
+                                                .layout = {
+                                                    .sizing = {CLAY_SIZING_FIT(0), CLAY_SIZING_FIXED(24)},
+                                                    .childGap = 13,
+                                                    .childAlignment = {.y = CLAY_ALIGN_Y_CENTER},
+                                                    .layoutDirection = CLAY_LEFT_TO_RIGHT,
+                                                },
+                                            })
+            {
                 for (int i = 0; i < 5; i++) {
                     if (badgeTex[i] && badgeTex[i]->Mem)
                         rnDefaultImage((uint32_t)(40 + i), badgeTex[i], NULL, 42.0f, 22.0f, RN_RESIZE_CONTAIN);
@@ -2968,8 +3000,10 @@ void opluiRenderDefaultInfo(menu_list_t *selectedMenu, config_set_t *itemConfig)
             }
 
             CLAY(CLAY_ID("InfoBadgesSpacer"), {
-                .layout = {.sizing = {CLAY_SIZING_GROW(0), CLAY_SIZING_FIXED(1)}},
-            }) {}
+                                                  .layout = {.sizing = {CLAY_SIZING_GROW(0), CLAY_SIZING_FIXED(1)}},
+                                              })
+            {
+            }
 
             if (ratingTex && ratingTex->Mem)
                 rnDefaultImage(46, ratingTex, NULL, 86.0f, 22.0f, RN_RESIZE_CONTAIN);
@@ -2977,18 +3011,21 @@ void opluiRenderDefaultInfo(menu_list_t *selectedMenu, config_set_t *itemConfig)
 
         // Divider clearance spacer so screenshots sit cleanly below INFO_BG line
         CLAY(CLAY_ID("InfoDivSpacer"), {
-            .layout = {.sizing = {CLAY_SIZING_GROW(0), CLAY_SIZING_FIXED(12)}},
-        }) {}
+                                           .layout = {.sizing = {CLAY_SIZING_GROW(0), CLAY_SIZING_FIXED(12)}},
+                                       })
+        {
+        }
 
         // <View style={styles.screenshotsRow}> (SCR and SCR2 side by side)
         CLAY(CLAY_ID("InfoScreensRow"), {
-            .layout = {
-                .sizing = {CLAY_SIZING_GROW(0), CLAY_SIZING_FIXED(156)},
-                .childGap = 96,
-                .childAlignment = {.x = CLAY_ALIGN_X_CENTER, .y = CLAY_ALIGN_Y_CENTER},
-                .layoutDirection = CLAY_LEFT_TO_RIGHT,
-            },
-        }) {
+                                            .layout = {
+                                                .sizing = {CLAY_SIZING_GROW(0), CLAY_SIZING_FIXED(156)},
+                                                .childGap = 96,
+                                                .childAlignment = {.x = CLAY_ALIGN_X_CENTER, .y = CLAY_ALIGN_Y_CENTER},
+                                                .layoutDirection = CLAY_LEFT_TO_RIGHT,
+                                            },
+                                        })
+        {
             if (scr1Tex && scr1Tex->Mem)
                 rnDefaultImage(50, scr1Tex, NULL, 173.0f, 148.0f, RN_RESIZE_CONTAIN);
             if (scr2Tex && scr2Tex->Mem)
@@ -2997,55 +3034,60 @@ void opluiRenderDefaultInfo(menu_list_t *selectedMenu, config_set_t *itemConfig)
 
         // Push hints bar to bottom
         CLAY(CLAY_ID("InfoBottomSpacer"), {
-            .layout = {.sizing = {CLAY_SIZING_GROW(0), CLAY_SIZING_GROW(0)}},
-        }) {}
+                                              .layout = {.sizing = {CLAY_SIZING_GROW(0), CLAY_SIZING_GROW(0)}},
+                                          })
+        {
+        }
 
         // <View style={styles.infoHintsBar}> ([X] Run  [O] Back)
         CLAY(CLAY_ID("InfoHintsBar"), {
-            .layout = {
-                .sizing = {CLAY_SIZING_GROW(0), CLAY_SIZING_FIXED(26)},
-                .childGap = 14,
-                .childAlignment = {.x = CLAY_ALIGN_X_CENTER, .y = CLAY_ALIGN_Y_CENTER},
-                .layoutDirection = CLAY_LEFT_TO_RIGHT,
-            },
-        }) {
+                                          .layout = {
+                                              .sizing = {CLAY_SIZING_GROW(0), CLAY_SIZING_FIXED(26)},
+                                              .childGap = 14,
+                                              .childAlignment = {.x = CLAY_ALIGN_X_CENTER, .y = CLAY_ALIGN_Y_CENTER},
+                                              .layoutDirection = CLAY_LEFT_TO_RIGHT,
+                                          },
+                                      })
+        {
             unsigned int runIconId = (gSelectButton == KEY_CIRCLE) ? CIRCLE_ICON : CROSS_ICON;
             unsigned int backIconId = (gSelectButton == KEY_CIRCLE) ? CROSS_ICON : CIRCLE_ICON;
             GSTEXTURE *runIcon = thmGetTexture(runIconId);
             GSTEXTURE *backIcon = thmGetTexture(backIconId);
 
             CLAY(CLAY_ID("InfoHintRun"), {
-                .layout = {
-                    .sizing = {CLAY_SIZING_FIT(0), CLAY_SIZING_FIXED(20)},
-                    .childGap = 4,
-                    .childAlignment = {.y = CLAY_ALIGN_Y_CENTER},
-                    .layoutDirection = CLAY_LEFT_TO_RIGHT,
-                },
-            }) {
+                                             .layout = {
+                                                 .sizing = {CLAY_SIZING_FIT(0), CLAY_SIZING_FIXED(20)},
+                                                 .childGap = 4,
+                                                 .childAlignment = {.y = CLAY_ALIGN_Y_CENTER},
+                                                 .layoutDirection = CLAY_LEFT_TO_RIGHT,
+                                             },
+                                         })
+            {
                 if (runIcon && runIcon->Mem)
                     rnDefaultImage(60, runIcon, NULL, 16.0f, 16.0f, RN_RESIZE_CONTAIN);
                 CLAY_TEXT(rnPoolString(_l(_STR_RUN)), CLAY_TEXT_CONFIG({
-                    .textColor = rnColorToClay(colText, 255),
-                    .fontId = 0,
-                    .lineHeight = 18,
-                }));
+                                                          .textColor = rnColorToClay(colText, 255),
+                                                          .fontId = 0,
+                                                          .lineHeight = 18,
+                                                      }));
             }
 
             CLAY(CLAY_ID("InfoHintBack"), {
-                .layout = {
-                    .sizing = {CLAY_SIZING_FIT(0), CLAY_SIZING_FIXED(20)},
-                    .childGap = 4,
-                    .childAlignment = {.y = CLAY_ALIGN_Y_CENTER},
-                    .layoutDirection = CLAY_LEFT_TO_RIGHT,
-                },
-            }) {
+                                              .layout = {
+                                                  .sizing = {CLAY_SIZING_FIT(0), CLAY_SIZING_FIXED(20)},
+                                                  .childGap = 4,
+                                                  .childAlignment = {.y = CLAY_ALIGN_Y_CENTER},
+                                                  .layoutDirection = CLAY_LEFT_TO_RIGHT,
+                                              },
+                                          })
+            {
                 if (backIcon && backIcon->Mem)
                     rnDefaultImage(61, backIcon, NULL, 16.0f, 16.0f, RN_RESIZE_CONTAIN);
                 CLAY_TEXT(rnPoolString(_l(_STR_BACK)), CLAY_TEXT_CONFIG({
-                    .textColor = rnColorToClay(colText, 255),
-                    .fontId = 0,
-                    .lineHeight = 18,
-                }));
+                                                           .textColor = rnColorToClay(colText, 255),
+                                                           .fontId = 0,
+                                                           .lineHeight = 18,
+                                                       }));
             }
         }
     }

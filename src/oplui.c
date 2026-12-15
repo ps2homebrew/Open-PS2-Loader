@@ -39,7 +39,7 @@
 
 typedef enum {
     RN_STATE_NORMAL = 0,
-    RN_STATE_ACTIVE,
+    RN_STATE_SELECTED,
     RN_STATE_FOCUS,
     RN_STATE_DISABLED,
     RN_STATE_UNRECOGNIZED,
@@ -1070,14 +1070,14 @@ static const char *rnArtSuffix(uint8_t imgSource)
 }
 
 // Computes the maximum physical render dimensions (in 640x480 renderman space) that an RN_IMAGE node can occupy
-// across all of its applicable visual states (normal, focus, active, disabled, unrecognized).
+// across all of its applicable visual states (normal, focus, selected, disabled, unrecognized).
 static void rnAccumulateImageTargetSize(const RNThemeData *td, const RNNode *n, int *outMaxW, int *outMaxH)
 {
     if (!td || !td->styles || !n)
         return;
 
     const int16_t styleIds[5] = {
-        n->styleIdx, n->focusStyleIdx, n->activeStyleIdx, n->disabledStyleIdx, n->unrecognizedStyleIdx};
+        n->styleIdx, n->focusStyleIdx, n->selectedStyleIdx, n->disabledStyleIdx, n->unrecognizedStyleIdx};
 
     for (int k = 0; k < 5; k++) {
         int16_t sidx = styleIds[k];
@@ -1644,11 +1644,11 @@ static const RNStyle *rnGetNodeStyle(RNThemeData *td, const RNNode *n, uint8_t s
     if (state == RN_STATE_FOCUS) {
         if (n->focusStyleIdx >= 0 && n->focusStyleIdx < (int16_t)td->header.styleCount)
             return &td->styles[n->focusStyleIdx];
-        if (n->activeStyleIdx >= 0 && n->activeStyleIdx < (int16_t)td->header.styleCount)
-            return &td->styles[n->activeStyleIdx];
-    } else if (state == RN_STATE_ACTIVE) {
-        if (n->activeStyleIdx >= 0 && n->activeStyleIdx < (int16_t)td->header.styleCount)
-            return &td->styles[n->activeStyleIdx];
+        if (n->selectedStyleIdx >= 0 && n->selectedStyleIdx < (int16_t)td->header.styleCount)
+            return &td->styles[n->selectedStyleIdx];
+    } else if (state == RN_STATE_SELECTED) {
+        if (n->selectedStyleIdx >= 0 && n->selectedStyleIdx < (int16_t)td->header.styleCount)
+            return &td->styles[n->selectedStyleIdx];
     } else if (state == RN_STATE_DISABLED) {
         if (n->disabledStyleIdx >= 0 && n->disabledStyleIdx < (int16_t)td->header.styleCount)
             return &td->styles[n->disabledStyleIdx];
@@ -1728,7 +1728,7 @@ static void rnEmitNode(RNRenderCtx *ctx, int16_t nodeIdx)
     uint32_t instId = ctx->instanceCounter++;
 
     float revealT = 1.0f;
-    if (n->type != RN_TOUCHABLE_OPACITY && n->type != RN_FLATLIST) {
+    if (n->type != RN_PRESSABLE && n->type != RN_FLATLIST) {
         float targetReveal = (st && st->display == RN_DISPLAY_NONE) ? 0.0f : 1.0f;
         float rRate = rnGetStyleAnimRate(st, ctx->animRate);
         revealT = rnStepRevealAnim(animKey, targetReveal, rRate);
@@ -1804,7 +1804,7 @@ static void rnEmitNode(RNRenderCtx *ctx, int16_t nodeIdx)
 
     Clay_ElementDeclaration decl;
     uint8_t effOp = 255;
-    if (n->type != RN_TOUCHABLE_OPACITY && !(n->type == RN_FLATLIST && n->dataSource != RN_DATA_DEVICES)) {
+    if (n->type != RN_PRESSABLE && !(n->type == RN_FLATLIST && n->dataSource != RN_DATA_DEVICES)) {
         effOp = rnApplyStyleToDecl(&decl, st, animKey, ctx->animRate);
         if (revealT < 0.99f && st && st->widthUnit == RN_UNIT_PX)
             decl.layout.sizing.width = CLAY_SIZING_FIXED(decl.layout.sizing.width.size.minMax.min * revealT);
@@ -1852,7 +1852,7 @@ static void rnEmitNode(RNRenderCtx *ctx, int16_t nodeIdx)
 
     if (n->type == RN_FLATLIST) {
         if (n->dataSource == RN_DATA_DEVICES) {
-            // Dynamic OPL device tabs list: each child TouchableOpacity registers as its own focusable tab
+            // Dynamic OPL device tabs list: each child Pressable registers as its own focusable tab
             menu_list_t *head = ctx->selectedMenu ? ctx->selectedMenu : ctx->menu;
             while (head && head->prev)
                 head = head->prev;
@@ -1882,7 +1882,7 @@ static void rnEmitNode(RNRenderCtx *ctx, int16_t nodeIdx)
                     ctx->deviceListFlags = n->focusFlags;
                     ctx->deviceSlot = slot;
                     if (m == ctx->selectedMenu)
-                        ctx->visualState = RN_STATE_ACTIVE;
+                        ctx->visualState = RN_STATE_SELECTED;
                     else if (!isRecognized)
                         ctx->visualState = RN_STATE_UNRECOGNIZED;
                     else if (!isVisible)
@@ -1948,7 +1948,7 @@ static void rnEmitNode(RNRenderCtx *ctx, int16_t nodeIdx)
                         for (int c = 0; c < cols && it && count < win; c++) {
                             ctx->item = it;
                             if (it == listMenuItem->current)
-                                ctx->visualState = isListFocused ? RN_STATE_FOCUS : RN_STATE_ACTIVE;
+                                ctx->visualState = isListFocused ? RN_STATE_FOCUS : RN_STATE_SELECTED;
                             else
                                 ctx->visualState = RN_STATE_NORMAL;
                             rnEmitChildren(ctx, n->firstChild);
@@ -1970,7 +1970,7 @@ static void rnEmitNode(RNRenderCtx *ctx, int16_t nodeIdx)
                 while (it && count < win) {
                     ctx->item = it;
                     if (it == listMenuItem->current)
-                        ctx->visualState = isListFocused ? RN_STATE_FOCUS : RN_STATE_ACTIVE;
+                        ctx->visualState = isListFocused ? RN_STATE_FOCUS : RN_STATE_SELECTED;
                     else
                         ctx->visualState = RN_STATE_NORMAL;
                     rnEmitChildren(ctx, n->firstChild);
@@ -2076,7 +2076,7 @@ static void rnEmitNode(RNRenderCtx *ctx, int16_t nodeIdx)
                 while (it && count < totalToEmit) {
                     ctx->item = it;
                     if (it == listMenuItem->current)
-                        ctx->visualState = isListFocused ? RN_STATE_FOCUS : RN_STATE_ACTIVE;
+                        ctx->visualState = isListFocused ? RN_STATE_FOCUS : RN_STATE_SELECTED;
                     else
                         ctx->visualState = RN_STATE_NORMAL;
                     rnEmitChildren(ctx, n->firstChild);
@@ -2179,7 +2179,7 @@ static void rnEmitNode(RNRenderCtx *ctx, int16_t nodeIdx)
                 while (it && count < totalToEmit) {
                     ctx->item = it;
                     if (it == listMenuItem->current)
-                        ctx->visualState = isListFocused ? RN_STATE_FOCUS : RN_STATE_ACTIVE;
+                        ctx->visualState = isListFocused ? RN_STATE_FOCUS : RN_STATE_SELECTED;
                     else
                         ctx->visualState = RN_STATE_NORMAL;
                     rnEmitChildren(ctx, n->firstChild);
@@ -2197,7 +2197,7 @@ static void rnEmitNode(RNRenderCtx *ctx, int16_t nodeIdx)
                 while (it && count < win) {
                     ctx->item = it;
                     if (it == listMenuItem->current)
-                        ctx->visualState = isListFocused ? RN_STATE_FOCUS : RN_STATE_ACTIVE;
+                        ctx->visualState = isListFocused ? RN_STATE_FOCUS : RN_STATE_SELECTED;
                     else
                         ctx->visualState = RN_STATE_NORMAL;
                     rnEmitChildren(ctx, n->firstChild);
@@ -2217,7 +2217,7 @@ static void rnEmitNode(RNRenderCtx *ctx, int16_t nodeIdx)
         ctx->item = savedItem;
         ctx->visualState = savedState;
         ctx->inFlatList = savedInFL;
-    } else if (n->type == RN_TOUCHABLE_OPACITY) {
+    } else if (n->type == RN_PRESSABLE) {
         Clay_ElementId touchId = CLAY_IDI("RNTouch", instId);
         uint8_t savedState = ctx->visualState;
         uint8_t myState = ctx->visualState;
@@ -2246,7 +2246,7 @@ static void rnEmitNode(RNRenderCtx *ctx, int16_t nodeIdx)
                     return;
                 }
                 if (bound && bound == ctx->selectedMenu) {
-                    myState = RN_STATE_ACTIVE;
+                    myState = RN_STATE_SELECTED;
                     isAct = 1;
                 } else if (!isRecognized) {
                     myState = RN_STATE_UNRECOGNIZED;

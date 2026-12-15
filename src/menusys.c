@@ -1142,7 +1142,7 @@ void menuHandleInputMain()
                 return;
             }
 
-            // Focused RN_TOUCHABLE_OPACITY (single-pill device switcher or horizontal menu strip)
+            // Focused RN_PRESSABLE (single-pill device switcher or horizontal menu strip)
             if (fAction == RN_ACTION_DEVICE_TABS || (fFlags & RN_FLAG_HORIZONTAL_MENU)) {
                 if (getKey(KEY_LEFT)) {
                     menuPrevH();
@@ -1161,7 +1161,7 @@ void menuHandleInputMain()
                 return;
             }
 
-            // General focusable TouchableOpacity (tabs, buttons, cards): 4-way spatial navigation
+            // General focusable Pressable (tabs, buttons, cards): 4-way spatial navigation
             int moved = 0;
             if (getKey(KEY_UP))
                 moved = opluiMoveFocus(OPLUI_DIR_UP);

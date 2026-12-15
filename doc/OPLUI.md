@@ -1,6 +1,6 @@
-# OPL-UI Theme Specification (v4 — Clay Layout Engine)
+# OPL-UI Theme Specification (v5 — Clay Layout Engine)
 
-> **Audience:** Theme authors using the **TypeScript/TSX compiler (`oplui-compiler`)**, as well as developers/tools generating `theme.oplui` v4 binary themes directly.
+> **Audience:** Theme authors using the **TypeScript/TSX compiler (`oplui-compiler`)**, as well as developers/tools generating `theme.oplui` v5 binary themes directly.
 
 OPL-UI is a declarative, Flexbox-based UI runtime for Open PS2 Loader powered by **Clay** (`thirdparty/clay.h`) and hardware-accelerated GS primitives in `renderman`.
 
@@ -25,7 +25,7 @@ When OPL renders the Main screen (`menuRenderMain`) or Info screen (`menuRenderI
 
 ---
 
-## 2. Binary File Format (`theme.oplui`, Version 4)
+## 2. Binary File Format (`theme.oplui`, Version 5)
 
 All multi-byte integers and floats are **little-endian** (PS2 MIPS R5900), packed with `#pragma pack` / `__attribute__((packed))`.
 
@@ -40,7 +40,7 @@ All multi-byte integers and floats are **little-endian** (PS2 MIPS R5900), packe
 | Offset/Field | C Type | Description |
 | --- | --- | --- |
 | `magic` | `uint32_t` | Must be `0x4E52504F` (`"OPRN"` in little-endian). |
-| `version` | `uint16_t` | Must be `4`. |
+| `version` | `uint16_t` | Must be `5`. |
 | `flags` | `uint16_t` | Reserved (`0`). |
 | `nodeCount` | `uint16_t` | Number of `RNNode` entries (`1..1024`). |
 | `styleCount` | `uint16_t` | Number of `RNStyle` entries (`0..1024`). |
@@ -72,7 +72,7 @@ All multi-byte integers and floats are **little-endian** (PS2 MIPS R5900), packe
 ### `RNNode` Fields (exact binary order)
 | Field | C Type | Description |
 | --- | --- | --- |
-| `type` | `uint8_t` | `0`=`RN_VIEW` (layout only), `1`=`RN_TEXT`, `2`=`RN_IMAGE`, `3`=`RN_FLATLIST`, `4`=`RN_TOUCHABLE_OPACITY` (interactive/focusable) |
+| `type` | `uint8_t` | `0`=`RN_VIEW` (layout only), `1`=`RN_TEXT`, `2`=`RN_IMAGE`, `3`=`RN_FLATLIST`, `4`=`RN_PRESSABLE` (interactive/focusable) |
 | `textSource` | `uint8_t` | For `RN_TEXT`: `0`=Static (`textOffset`), `1`=GameTitle, `2`=GameID, `3`=GameAttr (`textOffset` is key like `"Genre"`), `4`=SelectedTitle, `5`=SelectedID, `6`=DeviceName, `7`=DeviceCount, `8`=Clock |
 | `imageSource` | `uint8_t` | For `RN_IMAGE`: `0`=Theme (`imageIdx`), `1`=Cover (`COV`), `2`=BG, `3`=Disc (`ICO`), `4`=Logo (`LGO`), `5`=Scr (`SCR`), `6`=Scr2 (`SCR2`), `7`=DeviceIcon, `8`=LoadingIcon |
 | `horizontal` | `uint8_t` | For `RN_FLATLIST`: `0`=Vertical, `1`=Horizontal |
@@ -83,12 +83,12 @@ All multi-byte integers and floats are **little-endian** (PS2 MIPS R5900), packe
 | `windowSize` | `int16_t` | For `RN_FLATLIST`: visible item count (`0` = default 15 vertical / 7 horizontal) |
 | `firstChild` | `int16_t` | First child node index (`-1` = none) |
 | `nextSibling` | `int16_t` | Next sibling node index (`-1` = none) |
-| `activeStyleIdx` | `int16_t` | Active-without-focus `RNStyle[]` index (e.g., active device tab while browsing games; `-1` = none) |
+| `selectedStyleIdx` | `int16_t` | Selected-without-focus `RNStyle[]` index (e.g., selected device tab while browsing games; `-1` = none) |
 | `textOffset` | `uint32_t` | Offset in `stringTable` for static text or attribute key |
 | `focusFlags` | `uint8_t` | Bitmask: `0x01`=`FOCUSABLE`, `0x02`=`INITIAL_FOCUS`, `0x04`=`HORIZONTAL_MENU`, `0x08`=`AUTO_SELECT`, `0x10`=`HIDE_DISABLED`, `0x20`=`HIDE_UNRECOGNIZED`, `0x40`=`FOCUS_RESTORE`, `0x80`=`SCROLL_ALT` (Horizontal→edge window, Vertical→anchored scroll) |
 | `action` | `uint8_t` | Action on confirm button (see table below) |
 | `dataSource` | `uint8_t` | For `RN_FLATLIST` / `SELECT_DEVICE`: `0`=CurrentMenu, `1`=BDM(USB), `2`=ETH(SMB), `3`=HDD, `4`=APPS, `5`=Devices (dynamic tabs) |
-| `activeOpacity` | `uint8_t` | `RN_TOUCHABLE_OPACITY` press opacity (`0` or `255` = no fade) |
+| `deviceFilter` | `uint8_t` | Device filter bitmask (`0`=ALL / honor `HIDE_*` flags; `0x01`=`ENABLED`, `0x02`=`DISABLED`, `0x04`=`RECOGNIZED`, `0x08`=`UNRECOGNIZED` — combine freely) |
 | `nextFocusUp` | `int16_t` | Explicit target node index on Up (`-1` = auto spatial navigation, `-2` or self = lock) |
 | `nextFocusDown` | `int16_t` | Explicit target node index on Down (`-1` = auto spatial navigation, `-2` or self = lock) |
 | `nextFocusLeft` | `int16_t` | Explicit target node index on Left (`-1` = auto spatial navigation, `-2` or self = lock) |
@@ -96,8 +96,7 @@ All multi-byte integers and floats are **little-endian** (PS2 MIPS R5900), packe
 | `disabledStyleIdx` | `int16_t` | Disabled-in-settings `RNStyle[]` index (`-1` = fallback) |
 | `focusTargetNode` | `int16_t` | Target node index for `RN_ACTION_FOCUS_NODE` (`-1` = none) |
 | `unrecognizedStyleIdx` | `int16_t` | Unrecognized-in-scan `RNStyle[]` index (`-1` = fallback to `disabledStyleIdx` / `styleIdx`) |
-| `deviceFilter` | `uint8_t` | Device filter bitmask (`0`=ALL / honor `HIDE_*` flags; `0x01`=`ENABLED`, `0x02`=`DISABLED`, `0x04`=`RECOGNIZED`, `0x08`=`UNRECOGNIZED` — combine freely) |
-| `nodePad` | `uint8_t` | Padding (`0`, keeps 44-byte node alignment) |
+| `nodePad` | `uint16_t` | Padding (`0`, keeps 44-byte node alignment) |
 
 ### Confirm Actions (`RNNodeAction`)
 | Value | Constant | Behavior on Confirm (`gSelectButton`) |
@@ -143,8 +142,8 @@ OPL-UI includes a lightweight TV-style Focus Manager (max `32` focusable nodes p
 
 1. **Component Separation (React Native-like):**
    - `RN_VIEW`, `RN_IMAGE`, and `RN_TEXT` are **never** focusable and are ignored by directional navigation.
-   - `RN_TOUCHABLE_OPACITY` is the interactive component for buttons, tabs, and `RN_FLATLIST` item templates. It supports 5 visual states (`focus` → `active` → `unrecognized` → `disabled` → `normal`) and propagates its state to child `RN_TEXT`/`RN_IMAGE`/`RN_VIEW` nodes. Any style with `nonFocusable = 1` (`focusable=False`) skips that component in D-pad navigation when in that state.
-   - `RN_FLATLIST` with game data (`CURRENT_MENU`, `BDM`, `ETH`, `HDD`, `APPS`) is focusable as a list; `RN_FLATLIST` with `RN_DATA_DEVICES` (or manual `RN_TOUCHABLE_OPACITY` with `RN_ACTION_SELECT_DEVICE`) supports `deviceFilter` (`ALL`, `ENABLED`, `DISABLED`, `RECOGNIZED`, `UNRECOGNIZED`) and `RN_FLAG_HIDE_DISABLED` / `RN_FLAG_HIDE_UNRECOGNIZED`.
+   - `RN_PRESSABLE` is the interactive component for buttons, tabs, and `RN_FLATLIST` item templates. It supports 5 visual states (`focus` → `selected` → `unrecognized` → `disabled` → `normal`) and propagates its state to child `RN_TEXT`/`RN_IMAGE`/`RN_VIEW` nodes. Any style with `nonFocusable = 1` (`focusable=False`) skips that component in D-pad navigation when in that state.
+   - `RN_FLATLIST` with game data (`CURRENT_MENU`, `BDM`, `ETH`, `HDD`, `APPS`) is focusable as a list; `RN_FLATLIST` with `RN_DATA_DEVICES` (or manual `RN_PRESSABLE` with `RN_ACTION_SELECT_DEVICE`) supports `deviceFilter` (`ALL`, `ENABLED`, `DISABLED`, `RECOGNIZED`, `UNRECOGNIZED`) and `RN_FLAG_HIDE_DISABLED` / `RN_FLAG_HIDE_UNRECOGNIZED`.
 2. **Initial Focus:**
    - First node with `RN_FLAG_INITIAL_FOCUS` → else first `RN_FLATLIST` → else first focusable node.
 3. **Axis Ownership & Escape:**
@@ -152,7 +151,7 @@ OPL-UI includes a lightweight TV-style Focus Manager (max `32` focusable nodes p
    - **Vertical `RN_FLATLIST` (`horizontal = 0`, `numColumns <= 1`):** Up/Down browse games (escaping on top/bottom edges); **Left/Right jump** to neighbor focusables (or switch devices if none exist).
    - **Grid `RN_FLATLIST` (`numColumns > 1`):** All 4 directions browse cells and escape at grid edges.
    - **Single-pill Device Switcher (`RN_ACTION_DEVICE_TABS` or `RN_FLAG_HORIZONTAL_MENU`):** Left/Right switch devices; Up/Down jump out immediately.
-   - **Standard `RN_TOUCHABLE_OPACITY` (dynamic device tabs, buttons, 2×2 cards):** All 4 directions move freely via the Focus Manager; Confirm triggers `action` (without forcing focus downward). Adding `RN_FLAG_AUTO_SELECT` on a `RN_DATA_DEVICES` list switches devices immediately as focus moves across tabs.
+   - **Standard `RN_PRESSABLE` (dynamic device tabs, buttons, 2×2 cards):** All 4 directions move freely via the Focus Manager; Confirm triggers `action` (without forcing focus downward). Adding `RN_FLAG_AUTO_SELECT` on a `RN_DATA_DEVICES` list switches devices immediately as focus moves across tabs.
 4. **Target Resolution (2 layers):**
    - **Explicit:** If `nextFocusUp/Down/Left/Right >= 0`, jump directly to that `nodeIdx` (use `-2` / `RN_FOCUS_LOCK` or the node's own index to lock movement in that direction).
    - **Automatic Spatial Navigation (`-1`):** Uses Clay's computed bounding boxes `(x, y, w, h)` with span-aware perpendicular distance (`perp = 0` when aligned within a wide candidate's `[x, x+w]` or `[y, y+h]` span) and edge-to-edge primary distance (`score = primaryDist + 4.0 * perpDist`). Left/Right navigation requires vertical band overlap so row ends stop naturally instead of jumping to distant rows.
@@ -193,7 +192,7 @@ With `nextFocus* = -1` on all nodes:
 
 ## 7. TypeScript/TSX Compiler & Live Preview (`oplui-compiler`)
 
-Themes can be authored in React Native-style TypeScript/TSX using `oplui-compiler` (`<View>`, `<Text>`, `<Image>`, `<FlatList>`, `<TouchableOpacity>`, `StyleSheet.create()`, `defineTheme()`):
+Themes can be authored in React Native-style TypeScript/TSX using `oplui-compiler` (`<View>`, `<Text>`, `<Image>`, `<FlatList>`, `<Pressable>`, `StyleSheet.create()`, `defineTheme()`):
 
 - **CLI Commands:**
   - `oplui init <themeDir> [--name <ThemeName>]` — scaffolds `theme.tsx`, `package.json` (`npm run dev` / `npm run build`), `tsconfig.json`, `assets/`, and dev-only `preview/games.json`.

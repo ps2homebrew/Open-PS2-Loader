@@ -6,7 +6,7 @@
 #include "include/themes.h"
 
 #define OPLUI_MAGIC   0x4E52504Fu /* "OPRN" (OPL React Native) */
-#define OPLUI_VERSION 4u
+#define OPLUI_VERSION 5u
 
 #define OPLUI_SCREEN_MAIN      0
 #define OPLUI_SCREEN_INFO      1
@@ -71,11 +71,11 @@ typedef enum {
 
 // Core React Native components
 typedef enum {
-    RN_VIEW = 0,          // Pure layout container (never focusable)
-    RN_TEXT,              // Text (supports bg, border, padding, overflow, textAlign)
-    RN_IMAGE,             // Image (wrap in TouchableOpacity to make interactive)
-    RN_FLATLIST,          // Virtualized list/grid/carousel of games or device tabs
-    RN_TOUCHABLE_OPACITY, // Interactive focusable/pressable component (4 visual states)
+    RN_VIEW = 0, // Pure layout container (never focusable)
+    RN_TEXT,     // Text (supports bg, border, padding, overflow, textAlign)
+    RN_IMAGE,    // Image (wrap in Pressable to make interactive)
+    RN_FLATLIST, // Virtualized list/grid/carousel of games or device tabs
+    RN_PRESSABLE, // Interactive focusable/pressable component (5 visual states)
 } RNComponentType;
 
 // StyleSheet sizing units
@@ -251,38 +251,37 @@ typedef struct __attribute__((packed))
 
 typedef struct __attribute__((packed))
 {
-    uint8_t type;        // RNComponentType (View / Text / Image / FlatList / TouchableOpacity)
+    uint8_t type;        // RNComponentType (View / Text / Image / FlatList / Pressable)
     uint8_t textSource;  // RNTextSource
     uint8_t imageSource; // RNImageSource
     uint8_t horizontal;  // FlatList horizontal prop (0 = vertical, 1 = horizontal)
 
-    int16_t styleIdx;       // Normal StyleSheet index (-1 = default)
-    int16_t focusStyleIdx;  // Focused StyleSheet index (-1 = fallback)
-    int16_t imageIdx;       // Theme image index or fallback (-1 = none)
-    int16_t numColumns;     // FlatList numColumns (default 1)
+    int16_t styleIdx;         // Normal StyleSheet index (-1 = default)
+    int16_t focusStyleIdx;    // Focused StyleSheet index (-1 = fallback)
+    int16_t imageIdx;         // Theme image index or fallback (-1 = none)
+    int16_t numColumns;       // FlatList numColumns (default 1)
 
-    int16_t windowSize;     // FlatList visible items count
-    int16_t firstChild;     // Tree child index (-1 = none)
-    int16_t nextSibling;    // Tree sibling index (-1 = none)
-    int16_t activeStyleIdx; // Active-without-focus StyleSheet index (-1 = none)
+    int16_t windowSize;       // FlatList visible items count
+    int16_t firstChild;       // Tree child index (-1 = none)
+    int16_t nextSibling;      // Tree sibling index (-1 = none)
+    int16_t selectedStyleIdx; // Selected-without-focus StyleSheet index (-1 = none)
 
     uint32_t textOffset; // Static text or attribute key offset in string table
 
-    // Declarative focus, actions & multi-state styling (v3)
-    uint8_t focusFlags;    // RNFocusFlags bitmask
-    uint8_t action;        // RNNodeAction triggered on confirm button
-    uint8_t dataSource;    // RNDataSource for RN_FLATLIST / RN_ACTION_SELECT_DEVICE
-    uint8_t activeOpacity; // TouchableOpacity activeOpacity (0 or 255 = no fade, 1..254 = press fade)
+    // Declarative focus, actions & multi-state styling
+    uint8_t focusFlags;   // RNFocusFlags bitmask
+    uint8_t action;       // RNNodeAction triggered on confirm button
+    uint8_t dataSource;   // RNDataSource for RN_FLATLIST / RN_ACTION_SELECT_DEVICE
+    uint8_t deviceFilter; // RNDeviceFilter bitmask (0 = ALL / use HIDE_* flags)
 
-    int16_t nextFocusUp;      // Explicit target node index (-1 = auto spatial nav)
-    int16_t nextFocusDown;    // Explicit target node index (-1 = auto spatial nav)
-    int16_t nextFocusLeft;    // Explicit target node index (-1 = auto spatial nav)
-    int16_t nextFocusRight;   // Explicit target node index (-1 = auto spatial nav)
+    int16_t nextFocusUp;          // Explicit target node index (-1 = auto spatial nav)
+    int16_t nextFocusDown;        // Explicit target node index (-1 = auto spatial nav)
+    int16_t nextFocusLeft;        // Explicit target node index (-1 = auto spatial nav)
+    int16_t nextFocusRight;       // Explicit target node index (-1 = auto spatial nav)
     int16_t disabledStyleIdx;     // Disabled-in-settings StyleSheet index (-1 = fallback)
     int16_t focusTargetNode;      // Target node for RN_ACTION_FOCUS_NODE (-1 = none)
     int16_t unrecognizedStyleIdx; // Unrecognized-in-scan StyleSheet index (-1 = fallback to disabledStyleIdx / styleIdx)
-    uint8_t deviceFilter;         // RNDeviceFilter bitmask (0 = ALL / use HIDE_* flags)
-    uint8_t nodePad;              // reserved (0), keeps 4-byte alignment (44 bytes total)
+    uint16_t nodePad;             // reserved (0), keeps 4-byte alignment (44 bytes total)
 } RNNode;
 
 /** Initializes the React Native StyleSheet UI runtime */

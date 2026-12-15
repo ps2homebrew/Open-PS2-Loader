@@ -5,6 +5,8 @@
 */
 
 #include <stdio.h>
+#include <malloc.h>
+#include <math.h>
 #include <kernel.h>
 
 #include "include/opl.h"
@@ -261,8 +263,107 @@ void rmGetScreenExtents(int *w, int *h)
     *h = 480;
 }
 
+#define RM_CORNER_TEX_SIZE 32
+
+static GSTEXTURE rmCornerFillTex;
+static GSTEXTURE rmCornerBorderTex[3]; // thin (~16%), medium (~30%), thick (~48%)
+static int rmCornerTexReady = 0;
+
+static void rmFreeCornerTextures(void)
+{
+    if (!rmCornerTexReady)
+        return;
+
+    if (rmCornerFillTex.Mem) {
+        rmUnloadTexture(&rmCornerFillTex);
+        free(rmCornerFillTex.Mem);
+        memset(&rmCornerFillTex, 0, sizeof(rmCornerFillTex));
+    }
+    for (int i = 0; i < 3; i++) {
+        if (rmCornerBorderTex[i].Mem) {
+            rmUnloadTexture(&rmCornerBorderTex[i]);
+            free(rmCornerBorderTex[i].Mem);
+            memset(&rmCornerBorderTex[i], 0, sizeof(rmCornerBorderTex[i]));
+        }
+    }
+    rmCornerTexReady = 0;
+}
+
+static int rmBuildCornerTex(GSTEXTURE *tex, float innerRatio)
+{
+    const int S = RM_CORNER_TEX_SIZE;
+    const size_t bytes = (size_t)S * (size_t)S * 4u;
+    u32 *pix = (u32 *)memalign(128, bytes);
+    if (!pix)
+        return 0;
+
+    float outerR = (float)S;
+    float innerR = outerR * innerRatio;
+
+    for (int py = 0; py < S; py++) {
+        float dy = outerR - ((float)py + 0.5f);
+        for (int px = 0; px < S; px++) {
+            float dx = outerR - ((float)px + 0.5f);
+            float d = sqrtf(dx * dx + dy * dy);
+
+            float covOuter = outerR - d + 0.5f;
+            if (covOuter < 0.0f)
+                covOuter = 0.0f;
+            else if (covOuter > 1.0f)
+                covOuter = 1.0f;
+
+            float cov = covOuter;
+            if (innerRatio > 0.0f) {
+                float covInner = d - innerR + 0.5f;
+                if (covInner < 0.0f)
+                    covInner = 0.0f;
+                else if (covInner > 1.0f)
+                    covInner = 1.0f;
+                if (covInner < cov)
+                    cov = covInner;
+            }
+
+            // PS2 GS TFX=MODULATE uses 0x80 as 1.0x for both RGB and Alpha
+            u32 a = (u32)(cov * 128.0f + 0.5f);
+            if (a > 0x80u)
+                a = 0x80u;
+            pix[py * S + px] = (a << 24) | 0x00808080u;
+        }
+    }
+
+    SyncDCache(pix, (u8 *)pix + bytes);
+
+    memset(tex, 0, sizeof(*tex));
+    tex->Width = S;
+    tex->Height = S;
+    tex->PSM = GS_PSM_CT32;
+    tex->Filter = GS_FILTER_LINEAR;
+    tex->Mem = pix;
+    return 1;
+}
+
+static int rmEnsureCornerTextures(void)
+{
+    if (rmCornerTexReady)
+        return 1;
+
+    static const float innerRatios[3] = {0.84f, 0.70f, 0.52f};
+    if (!rmBuildCornerTex(&rmCornerFillTex, 0.0f))
+        return 0;
+    for (int i = 0; i < 3; i++) {
+        if (!rmBuildCornerTex(&rmCornerBorderTex[i], innerRatios[i])) {
+            rmCornerTexReady = 1;
+            rmFreeCornerTextures();
+            return 0;
+        }
+    }
+    rmCornerTexReady = 1;
+    return 1;
+}
+
 void rmEnd(void)
 {
+    rmFreeCornerTextures();
     if (hires) {
         gsKit_hires_deinit_global(gsGlobal);
     } else {
@@ -346,6 +447,87 @@ void rmDrawPixmap(GSTEXTURE *txt, int x, int y, short aligned, int w, int h, sho
     rmDrawQuad(&quad);
 }
 
+void rmDrawRoundedPixmap(GSTEXTURE *txt, int x, int y, int w, int h, int radius, short scaled, u64 color)
+{
+    if (!txt || !txt->Mem || w <= 0 || h <= 0)
+        return;
+
+    if (radius <= 1) {
+        rmDrawPixmap(txt, x, y, ALIGN_NONE, w, h, scaled, color);
+        return;
+    }
+
+    int maxR = (w < h ? w : h) / 2;
+    if (radius > maxR)
+        radius = maxR;
+
+    float sx = (float)X_SCALE(x) + fRenderXOff;
+    float sy = (float)Y_SCALE(y) + fRenderYOff;
+    float sw = (scaled & SCALING_RATIO) ? (float)(X_SCALE(w * iAspectWidth) >> 2) : (float)X_SCALE(w);
+    float sh = (float)Y_SCALE(h);
+
+    if ((txt->PSM == GS_PSM_CT32) || (txt->Clut && txt->ClutPSM == GS_PSM_CT32)) {
+        gsGlobal->PrimAlphaEnable = GS_SETTING_ON;
+        gsKit_set_test(gsGlobal, GS_ATEST_ON);
+    } else {
+        gsGlobal->PrimAlphaEnable = GS_SETTING_OFF;
+        gsKit_set_test(gsGlobal, GS_ATEST_OFF);
+    }
+
+    gsKit_TexManager_bind(gsGlobal, txt);
+
+    float texW = (float)txt->Width;
+    float texH = (float)txt->Height;
+
+    // Middle full-width band
+    if (h > radius * 2) {
+        float y0 = sy + sh * ((float)radius / (float)h);
+        float y1 = sy + sh * ((float)(h - radius) / (float)h);
+        float v0 = texH * ((float)radius / (float)h);
+        float v1 = texH * ((float)(h - radius) / (float)h);
+        gsKit_prim_sprite_texture(gsGlobal, txt, sx, y0, 0.0f, v0, sx + sw, y1, texW, v1, order, color);
+        order++;
+    }
+
+    // Rounded top & bottom caps (1px or 2px horizontal slices for smooth curves & fast GS draw)
+    int step = (radius > 24) ? 2 : 1;
+    int r2 = radius * radius;
+    for (int i = 0; i < radius; i += step) {
+        int dy = radius - i;
+        int dx = 0;
+        int dy2 = dy * dy;
+        while ((dx + 1) * (dx + 1) + dy2 <= r2)
+            dx++;
+        int inset = radius - dx;
+        int stripH = (i + step <= radius) ? step : (radius - i);
+        int rw = w - inset * 2;
+        if (rw <= 0)
+            continue;
+
+        float fx0 = sx + sw * ((float)inset / (float)w);
+        float fx1 = sx + sw * ((float)(w - inset) / (float)w);
+        float u0 = texW * ((float)inset / (float)w);
+        float u1 = texW * ((float)(w - inset) / (float)w);
+
+        // Top strip
+        float ty0 = sy + sh * ((float)i / (float)h);
+        float ty1 = sy + sh * ((float)(i + stripH) / (float)h);
+        float tv0 = texH * ((float)i / (float)h);
+        float tv1 = texH * ((float)(i + stripH) / (float)h);
+        gsKit_prim_sprite_texture(gsGlobal, txt, fx0, ty0, u0, tv0, fx1, ty1, u1, tv1, order, color);
+        order++;
+
+        // Bottom strip
+        int bi = h - i - stripH;
+        float by0 = sy + sh * ((float)bi / (float)h);
+        float by1 = sy + sh * ((float)(bi + stripH) / (float)h);
+        float bv0 = texH * ((float)bi / (float)h);
+        float bv1 = texH * ((float)(bi + stripH) / (float)h);
+        gsKit_prim_sprite_texture(gsGlobal, txt, fx0, by0, u0, bv0, fx1, by1, u1, bv1, order, color);
+        order++;
+    }
+}
+
 void rmDrawOverlayPixmap(GSTEXTURE *overlay, int x, int y, short aligned, int w, int h, short scaled, u64 color,
                          GSTEXTURE *inlay, int ulx, int uly, int urx, int ury, int blx, int bly, int brx, int bry)
 {
@@ -390,6 +572,191 @@ void rmDrawRect(int x, int y, int w, int h, u64 color)
     gsGlobal->PrimAlphaEnable = GS_SETTING_ON;
     gsKit_prim_sprite(gsGlobal, fx, fy, fx + fw, fy + fh, order, color);
     order++;
+}
+
+void rmDrawGradientRect(int x, int y, int w, int h, u64 colTL, u64 colTR, u64 colBL, u64 colBR)
+{
+    float fx0 = X_SCALE(x) + fRenderXOff;
+    float fy0 = Y_SCALE(y) + fRenderYOff;
+    float fx1 = fx0 + X_SCALE(w);
+    float fy1 = fy0 + Y_SCALE(h);
+
+    gsGlobal->PrimAlphaEnable = GS_SETTING_ON;
+    gsKit_prim_quad_gouraud(gsGlobal,
+                            fx0, fy0, fx1, fy0,
+                            fx0, fy1, fx1, fy1,
+                            order, colTL, colTR, colBL, colBR);
+    order++;
+}
+
+void rmDrawRoundedRect(int x, int y, int w, int h, int radius, u64 color)
+{
+    if (radius <= 1 || w <= 2 || h <= 2) {
+        rmDrawRect(x, y, w, h, color);
+        return;
+    }
+
+    int ry = radius;
+    if (ry > h / 2)
+        ry = h / 2;
+    int rx = (iAspectWidth == 3) ? ((ry * 3 + 2) / 4) : ry;
+    if (rx < 1)
+        rx = 1;
+    if (rx > w / 2)
+        rx = w / 2;
+
+    if (!rmEnsureCornerTextures()) {
+        rmDrawRect(x, y, w, h, color);
+        return;
+    }
+
+    float fx0 = (float)X_SCALE(x) + fRenderXOff;
+    float fy0 = (float)Y_SCALE(y) + fRenderYOff;
+    float fx1 = (float)X_SCALE(x + w) + fRenderXOff;
+    float fy1 = (float)Y_SCALE(y + h) + fRenderYOff;
+    float frx = (float)X_SCALE(x + rx) + fRenderXOff - fx0;
+    float fry = (float)Y_SCALE(y + ry) + fRenderYOff - fy0;
+    float fS = (float)RM_CORNER_TEX_SIZE;
+
+    // 1. Four anti-aliased 9-slice corner sprites (single texture bind, zero overlap)
+    gsGlobal->PrimAlphaEnable = GS_SETTING_ON;
+    gsKit_set_test(gsGlobal, GS_ATEST_ON);
+    gsKit_TexManager_bind(gsGlobal, &rmCornerFillTex);
+
+    // Top-Left
+    gsKit_prim_sprite_texture(gsGlobal, &rmCornerFillTex, fx0, fy0, 0.0f, 0.0f, fx0 + frx, fy0 + fry, fS, fS, order, color);
+    // Top-Right
+    gsKit_prim_sprite_texture(gsGlobal, &rmCornerFillTex, fx1 - frx, fy0, fS, 0.0f, fx1, fy0 + fry, 0.0f, fS, order, color);
+    // Bottom-Left
+    gsKit_prim_sprite_texture(gsGlobal, &rmCornerFillTex, fx0, fy1 - fry, 0.0f, fS, fx0 + frx, fy1, fS, 0.0f, order, color);
+    // Bottom-Right
+    gsKit_prim_sprite_texture(gsGlobal, &rmCornerFillTex, fx1 - frx, fy1 - fry, fS, fS, fx1, fy1, 0.0f, 0.0f, order, color);
+
+    // 2. Three non-overlapping solid fill rectangles (top, middle, bottom)
+    if (fx1 - frx > fx0 + frx) {
+        gsKit_prim_sprite(gsGlobal, fx0 + frx, fy0, fx1 - frx, fy0 + fry, order, color);
+        gsKit_prim_sprite(gsGlobal, fx0 + frx, fy1 - fry, fx1 - frx, fy1, order, color);
+    }
+    if (fy1 - fry > fy0 + fry) {
+        gsKit_prim_sprite(gsGlobal, fx0, fy0 + fry, fx1, fy1 - fry, order, color);
+    }
+    order++;
+}
+
+void rmDrawBorderRect(int x, int y, int w, int h, int left, int right, int top, int bottom, u64 color)
+{
+    if (top > 0)
+        rmDrawRect(x, y, w, top, color);
+    if (bottom > 0)
+        rmDrawRect(x, y + h - bottom, w, bottom, color);
+    if (left > 0)
+        rmDrawRect(x, y + top, left, h - top - bottom, color);
+    if (right > 0)
+        rmDrawRect(x + w - right, y + top, right, h - top - bottom, color);
+}
+
+void rmDrawRoundedBorderRect(int x, int y, int w, int h, int left, int right, int top, int bottom, int radius, u64 color)
+{
+    if (radius <= 1 || w <= 2 || h <= 2) {
+        rmDrawBorderRect(x, y, w, h, left, right, top, bottom, color);
+        return;
+    }
+
+    int ry = radius;
+    if (ry > h / 2)
+        ry = h / 2;
+    int rx = (iAspectWidth == 3) ? ((ry * 3 + 2) / 4) : ry;
+    if (rx < 1)
+        rx = 1;
+    if (rx > w / 2)
+        rx = w / 2;
+
+    if (!rmEnsureCornerTextures()) {
+        rmDrawBorderRect(x, y, w, h, left, right, top, bottom, color);
+        return;
+    }
+
+    int bw = top > bottom ? top : bottom;
+    if (bw <= 0)
+        bw = left > right ? left : right;
+    float ratio = (ry > 0) ? ((float)bw / (float)ry) : 0.25f;
+    int tier = (ratio <= 0.21f) ? 0 : ((ratio <= 0.38f) ? 1 : 2);
+    GSTEXTURE *arcTex = &rmCornerBorderTex[tier];
+
+    float fx0 = (float)X_SCALE(x) + fRenderXOff;
+    float fy0 = (float)Y_SCALE(y) + fRenderYOff;
+    float fx1 = (float)X_SCALE(x + w) + fRenderXOff;
+    float fy1 = (float)Y_SCALE(y + h) + fRenderYOff;
+    float frx = (float)X_SCALE(x + rx) + fRenderXOff - fx0;
+    float fry = (float)Y_SCALE(y + ry) + fRenderYOff - fy0;
+    float fL = (left > 0) ? ((float)X_SCALE(x + left) + fRenderXOff - fx0) : 0.0f;
+    float fR = (right > 0) ? (fx1 - ((float)X_SCALE(x + w - right) + fRenderXOff)) : 0.0f;
+    float fT = (top > 0) ? ((float)Y_SCALE(y + top) + fRenderYOff - fy0) : 0.0f;
+    float fB = (bottom > 0) ? (fy1 - ((float)Y_SCALE(y + h - bottom) + fRenderYOff)) : 0.0f;
+    float fS = (float)RM_CORNER_TEX_SIZE;
+
+    // 1. Four anti-aliased 9-slice corner arcs (single texture bind, zero overlap)
+    gsGlobal->PrimAlphaEnable = GS_SETTING_ON;
+    gsKit_set_test(gsGlobal, GS_ATEST_ON);
+    gsKit_TexManager_bind(gsGlobal, arcTex);
+
+    if (top > 0 || left > 0)
+        gsKit_prim_sprite_texture(gsGlobal, arcTex, fx0, fy0, 0.0f, 0.0f, fx0 + frx, fy0 + fry, fS, fS, order, color);
+    if (top > 0 || right > 0)
+        gsKit_prim_sprite_texture(gsGlobal, arcTex, fx1 - frx, fy0, fS, 0.0f, fx1, fy0 + fry, 0.0f, fS, order, color);
+    if (bottom > 0 || left > 0)
+        gsKit_prim_sprite_texture(gsGlobal, arcTex, fx0, fy1 - fry, 0.0f, fS, fx0 + frx, fy1, fS, 0.0f, order, color);
+    if (bottom > 0 || right > 0)
+        gsKit_prim_sprite_texture(gsGlobal, arcTex, fx1 - frx, fy1 - fry, fS, fS, fx1, fy1, 0.0f, 0.0f, order, color);
+
+    // 2. Four straight edges between corners (zero overlap with corners)
+    if (fx1 - frx > fx0 + frx) {
+        if (top > 0)
+            gsKit_prim_sprite(gsGlobal, fx0 + frx, fy0, fx1 - frx, fy0 + fT, order, color);
+        if (bottom > 0)
+            gsKit_prim_sprite(gsGlobal, fx0 + frx, fy1 - fB, fx1 - frx, fy1, order, color);
+    }
+    if (fy1 - fry > fy0 + fry) {
+        if (left > 0)
+            gsKit_prim_sprite(gsGlobal, fx0, fy0 + fry, fx0 + fL, fy1 - fry, order, color);
+        if (right > 0)
+            gsKit_prim_sprite(gsGlobal, fx1 - fR, fy0 + fry, fx1, fy1 - fry, order, color);
+    }
+    order++;
+}
+
+void rmSetScissor(int x, int y, int w, int h)
+{
+    // In hires multi-pass modes (720p/1080i), gsKit_hires owns the hardware scissor per pass
+    if (hires)
+        return;
+
+    int x0 = X_SCALE(x) + iDisplayXOff;
+    int y0 = Y_SCALE(y) + iDisplayYOff;
+    int x1 = X_SCALE(x + w) + iDisplayXOff - 1;
+    int y1 = Y_SCALE(y + h) + iDisplayYOff - 1;
+
+    if (x0 < 0)
+        x0 = 0;
+    if (y0 < 0)
+        y0 = 0;
+    if (x1 >= gsGlobal->Width)
+        x1 = gsGlobal->Width - 1;
+    if (y1 >= gsGlobal->Height)
+        y1 = gsGlobal->Height - 1;
+    if (x1 < x0)
+        x1 = x0;
+    if (y1 < y0)
+        y1 = y0;
+
+    gsKit_set_scissor(gsGlobal, GS_SETREG_SCISSOR(x0, x1, y0, y1));
+}
+
+void rmResetScissor(void)
+{
+    if (hires)
+        return;
+    gsKit_set_scissor(gsGlobal, GS_SCISSOR_RESET);
 }
 
 void rmDrawLine(int x1, int y1, int x2, int y2, u64 color)

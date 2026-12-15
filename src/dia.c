@@ -88,28 +88,31 @@ int diaShowKeyb(char *text, int maxLen, int hide_text, const char *title)
         readPads();
 
         rmStartFrame();
-        guiDrawBGPlasma();
+        thmDrawDialogBackground();
         rmDrawRect(0, 0, screenWidth, screenHeight, gColDarker);
+
+        int dlgFont = thmGetDialogFont();
+        u64 dlgBorder = thmGetDialogBorderColor();
 
         // Title
         if (title != NULL) {
-            fntRenderString(gTheme->fonts[0], 25, 20, ALIGN_NONE, 0, 0, title, gTheme->textColor);
+            fntRenderString(dlgFont, 25, 20, ALIGN_NONE, 0, 0, title, gTheme->textColor);
             // separating line
-            rmDrawLine(25, 38, 615, 38, gColWhite);
+            rmDrawLine(25, 38, 615, 38, dlgBorder);
         }
 
         // Text
-        fntRenderString(gTheme->fonts[0], 50, 120, ALIGN_NONE, 0, 0, hide_text ? mask_buffer : text, gTheme->textColor);
+        fntRenderString(dlgFont, 50, 120, ALIGN_NONE, 0, 0, hide_text ? mask_buffer : text, gTheme->textColor);
 
         // separating line for simpler orientation
-        rmDrawLine(25, 138, 615, 138, gColWhite);
+        rmDrawLine(25, 138, 615, 138, dlgBorder);
 
         for (j = 0; j < KEYB_HEIGHT; j++) {
             for (i = 0; i < KEYB_WIDTH; i++) {
                 c[0] = keyb[i + j * KEYB_WIDTH];
 
                 x = 50 + i * 31;
-                w = fntRenderString(gTheme->fonts[0], x, 170 + 3 * UI_SPACING_H * j, ALIGN_NONE, 0, 0, c, gTheme->uiTextColor) - x;
+                w = fntRenderString(dlgFont, x, 170 + 3 * UI_SPACING_H * j, ALIGN_NONE, 0, 0, c, gTheme->uiTextColor) - x;
                 if ((i + j * KEYB_WIDTH) == selchar)
                     diaDrawBoundingBox(x, 170 + 3 * UI_SPACING_H * j, w, UI_SPACING_H, 0);
             }
@@ -124,12 +127,12 @@ int diaShowKeyb(char *text, int maxLen, int hide_text, const char *title)
             }
 
             x = 477;
-            w = fntRenderString(gTheme->fonts[0], x, 170 + 3 * UI_SPACING_H * i, ALIGN_NONE, 0, 0, commands[i], gTheme->uiTextColor) - x;
+            w = fntRenderString(dlgFont, x, 170 + 3 * UI_SPACING_H * i, ALIGN_NONE, 0, 0, commands[i], gTheme->uiTextColor) - x;
             if (i == selcommand)
                 diaDrawBoundingBox(x, 170 + 3 * UI_SPACING_H * i, w, UI_SPACING_H, 0);
         }
 
-        guiDrawIconAndText(gSelectButton == KEY_CIRCLE ? CROSS_ICON : CIRCLE_ICON, _STR_CANCEL, gTheme->fonts[0], 500, 417, gTheme->selTextColor);
+        guiDrawIconAndText(gSelectButton == KEY_CIRCLE ? CROSS_ICON : CIRCLE_ICON, _STR_CANCEL, dlgFont, 500, 417, gTheme->selTextColor);
 
         rmEndFrame();
 
@@ -423,6 +426,8 @@ static void diaRenderItem(int x, int y, struct UIItem *item, int selected, int h
     else
         txtcol = gTheme->textColor;
 
+    int dlgFont = thmGetDialogFont();
+
     // let's see what do we have here?
     switch (item->type) {
         case UI_TERMINATOR:
@@ -433,9 +438,9 @@ static void diaRenderItem(int x, int y, struct UIItem *item, int selected, int h
             // width is text length in pixels...
             const char *txt = diaGetLocalisedText(item->label.text, item->label.stringId);
             if (txt && strlen(txt))
-                *w = fntRenderString(gTheme->fonts[0], x, y, ALIGN_NONE, 0, 0, txt, txtcol) - x;
+                *w = fntRenderString(dlgFont, x, y, ALIGN_NONE, 0, 0, txt, txtcol) - x;
             else
-                *w = fntRenderString(gTheme->fonts[0], x, y, ALIGN_NONE, 0, 0, _l(_STR_NOT_SET), txtcol) - x;
+                *w = fntRenderString(dlgFont, x, y, ALIGN_NONE, 0, 0, _l(_STR_NOT_SET), txtcol) - x;
 
             break;
         }
@@ -448,7 +453,7 @@ static void diaRenderItem(int x, int y, struct UIItem *item, int selected, int h
             // to ODD lines
             ypos &= ~1;
 
-            rmDrawLine(x, ypos, x + UI_BREAK_LEN, ypos, gColWhite);
+            rmDrawLine(x, ypos, x + UI_BREAK_LEN, ypos, thmGetDialogBorderColor());
             break;
         }
 
@@ -471,7 +476,7 @@ static void diaRenderItem(int x, int y, struct UIItem *item, int selected, int h
 
         case UI_OK: {
             const char *txt = _l(_STR_OK);
-            *w = fntRenderString(gTheme->fonts[0], x, y, ALIGN_NONE, 0, 0, txt, txtcol) - x;
+            *w = fntRenderString(dlgFont, x, y, ALIGN_NONE, 0, 0, txt, txtcol) - x;
             break;
         }
 
@@ -479,15 +484,15 @@ static void diaRenderItem(int x, int y, struct UIItem *item, int selected, int h
             char tmp[10];
 
             snprintf(tmp, sizeof(tmp), "%d", item->intvalue.current);
-            *w = fntRenderString(gTheme->fonts[0], x, y, ALIGN_NONE, 0, 0, tmp, txtcol) - x;
+            *w = fntRenderString(dlgFont, x, y, ALIGN_NONE, 0, 0, tmp, txtcol) - x;
             break;
         }
 
         case UI_STRING: {
             if (strlen(item->stringvalue.text))
-                *w = fntRenderString(gTheme->fonts[0], x, y, ALIGN_NONE, 0, 0, item->stringvalue.text, txtcol) - x;
+                *w = fntRenderString(dlgFont, x, y, ALIGN_NONE, 0, 0, item->stringvalue.text, txtcol) - x;
             else
-                *w = fntRenderString(gTheme->fonts[0], x, y, ALIGN_NONE, 0, 0, _l(_STR_NOT_SET), txtcol) - x;
+                *w = fntRenderString(dlgFont, x, y, ALIGN_NONE, 0, 0, _l(_STR_NOT_SET), txtcol) - x;
             break;
         }
 
@@ -502,15 +507,15 @@ static void diaRenderItem(int x, int y, struct UIItem *item, int selected, int h
                     stars[i] = '*';
 
                 stars[i] = '\0';
-                *w = fntRenderString(gTheme->fonts[0], x, y, ALIGN_NONE, 0, 0, stars, txtcol) - x;
+                *w = fntRenderString(dlgFont, x, y, ALIGN_NONE, 0, 0, stars, txtcol) - x;
             } else
-                *w = fntRenderString(gTheme->fonts[0], x, y, ALIGN_NONE, 0, 0, _l(_STR_NOT_SET), txtcol) - x;
+                *w = fntRenderString(dlgFont, x, y, ALIGN_NONE, 0, 0, _l(_STR_NOT_SET), txtcol) - x;
             break;
         }
 
         case UI_BOOL: {
             const char *txtval = _l((item->intvalue.current) ? _STR_ON : _STR_OFF);
-            *w = fntRenderString(gTheme->fonts[0], x, y, ALIGN_NONE, 0, 0, txtval, txtcol) - x;
+            *w = fntRenderString(dlgFont, x, y, ALIGN_NONE, 0, 0, txtval, txtcol) - x;
             break;
         }
 
@@ -520,7 +525,7 @@ static void diaRenderItem(int x, int y, struct UIItem *item, int selected, int h
             if (!tv)
                 tv = _l(_STR_NO_ITEMS);
 
-            *w = fntRenderString(gTheme->fonts[0], x, y, ALIGN_NONE, 0, 0, tv, txtcol) - x;
+            *w = fntRenderString(dlgFont, x, y, ALIGN_NONE, 0, 0, tv, txtcol) - x;
             break;
         }
 
@@ -566,7 +571,7 @@ static void diaRenderItem(int x, int y, struct UIItem *item, int selected, int h
 /// renders whole ui screen (for given dialog setup)
 void diaRenderUI(struct UIItem *ui, short inMenu, struct UIItem *cur, int haveFocus)
 {
-    guiDrawBGPlasma();
+    thmDrawDialogBackground();
 
     int x0 = 20;
     int y0 = 20;

@@ -1,5 +1,6 @@
 #include "include/opl.h"
 #include "include/themes.h"
+#include "include/oplui.h"
 #include "include/util.h"
 #include "include/gui.h"
 #include "include/renderman.h"
@@ -1128,9 +1129,50 @@ GSTEXTURE *thmGetTexture(unsigned int id)
     }
 }
 
+void thmDrawDialogBackground(void)
+{
+    if (gTheme && gTheme->dialogStyle.hasCustomBg && gTheme->dialogStyle.bgTexture.Mem) {
+        rmDrawPixmap(&gTheme->dialogStyle.bgTexture, 0, 0, ALIGN_NONE, screenWidth, screenHeight, SCALING_NONE, gDefaultCol);
+    } else {
+        guiDrawBGPlasma();
+    }
+
+    if (gTheme && gTheme->dialogStyle.hasBgOverlay) {
+        rmDrawRect(0, 0, screenWidth, screenHeight, gTheme->dialogStyle.bgOverlayColor);
+    }
+}
+
+int thmGetDialogFont(void)
+{
+    if (!gTheme)
+        return FNT_DEFAULT;
+    int slot = gTheme->dialogStyle.fontSlot;
+    if (slot < 0 || slot >= THM_MAX_FONTS)
+        slot = 0;
+    return gTheme->fonts[slot];
+}
+
+u64 thmGetDialogBorderColor(void)
+{
+    if (!gTheme)
+        return gColWhite;
+    return gTheme->dialogStyle.borderColor;
+}
+
 static void thmFree(theme_t *theme)
 {
     if (theme) {
+        if (theme->opluiTheme) {
+            opluiFreeTheme(theme->opluiTheme);
+            theme->opluiTheme = NULL;
+        }
+
+        if (theme->dialogStyle.hasCustomBg && theme->dialogStyle.bgTexture.Mem) {
+            rmUnloadTexture(&theme->dialogStyle.bgTexture);
+            texFree(&theme->dialogStyle.bgTexture);
+            theme->dialogStyle.hasCustomBg = 0;
+        }
+
         // free elements
         freeGUIElems(&theme->mainElems);
         freeGUIElems(&theme->infoElems);
@@ -1254,6 +1296,12 @@ static void thmLoad(const char *themePath)
     newT->useDefault = 1;
     newT->usedHeight = 480;
     thmSetColors(newT);
+    newT->dialogStyle.hasCustomBg = 0;
+    newT->dialogStyle.hasBgOverlay = 0;
+    newT->dialogStyle.bgOverlayColor = gColDarker;
+    newT->dialogStyle.borderColor = gColWhite;
+    newT->dialogStyle.fontSlot = 0;
+    newT->opluiTheme = NULL;
     newT->mainElems.first = NULL;
     newT->mainElems.last = NULL;
     newT->infoElems.first = NULL;
@@ -1306,40 +1354,56 @@ static void thmLoad(const char *themePath)
     if (themePath)
         thmLoadFonts(themeConfig, themePath, newT);
 
+    // Check for OPL-UI declarative theme (theme.oplui) first to avoid loading duplicate legacy elements & art caches
+    int hasOplui = themePath ? opluiLoadTheme(themePath, newT) : 0;
+
     int i = 1, j;
-    snprintf(path, sizeof(path), "main0");
-    while (addGUIElem(themePath, themeConfig, newT, &newT->mainElems, NULL, path))
-        snprintf(path, sizeof(path), "main%d", i++);
+    if (!hasOplui) {
+        snprintf(path, sizeof(path), "main0");
+        while (addGUIElem(themePath, themeConfig, newT, &newT->mainElems, NULL, path))
+            snprintf(path, sizeof(path), "main%d", i++);
 
-    for (j = 0; j < i; j++) {
-        snprintf(path, sizeof(path), "appsMain%d", j);
+        for (j = 0; j < i; j++) {
+            snprintf(path, sizeof(path), "appsMain%d", j);
 
-        if (addGUIElem(themePath, themeConfig, newT, &newT->appsMainElems, NULL, path))
-            continue;
-        else {
-            snprintf(path, sizeof(path), "main%d", j);
-            addGUIElem(themePath, themeConfig, newT, &newT->appsMainElems, NULL, path);
+            if (addGUIElem(themePath, themeConfig, newT, &newT->appsMainElems, NULL, path))
+                continue;
+            else {
+                snprintf(path, sizeof(path), "main%d", j);
+                addGUIElem(themePath, themeConfig, newT, &newT->appsMainElems, NULL, path);
+            }
         }
-    }
 
-    i = 1;
-    snprintf(path, sizeof(path), "info0");
-    while (addGUIElem(themePath, themeConfig, newT, &newT->infoElems, NULL, path))
-        snprintf(path, sizeof(path), "info%d", i++);
+        i = 1;
+        snprintf(path, sizeof(path), "info0");
+        while (addGUIElem(themePath, themeConfig, newT, &newT->infoElems, NULL, path))
+            snprintf(path, sizeof(path), "info%d", i++);
 
-    for (j = 0; j < i; j++) {
-        snprintf(path, sizeof(path), "appsInfo%d", j);
+        for (j = 0; j < i; j++) {
+            snprintf(path, sizeof(path), "appsInfo%d", j);
 
-        if (addGUIElem(themePath, themeConfig, newT, &newT->appsInfoElems, NULL, path))
-            continue;
-        else {
-            snprintf(path, sizeof(path), "info%d", j);
-            addGUIElem(themePath, themeConfig, newT, &newT->appsInfoElems, NULL, path);
+            if (addGUIElem(themePath, themeConfig, newT, &newT->appsInfoElems, NULL, path))
+                continue;
+            else {
+                snprintf(path, sizeof(path), "info%d", j);
+                addGUIElem(themePath, themeConfig, newT, &newT->appsInfoElems, NULL, path);
+            }
         }
-    }
 
-    if (themePath)
-        validateGUIElems(themePath, themeConfig, newT);
+        if (themePath)
+            validateGUIElems(themePath, themeConfig, newT);
+    } else {
+        // Minimal lightweight itemsList metadata required by menusys pagination (zero legacy textures/caches)
+        theme_element_t *gl = initBasic(themePath, themeConfig, newT, "il", ELEM_TYPE_ITEMS_LIST, 0, 0, ALIGN_NONE, 400, 306, SCALING_NONE, newT->textColor, newT->fonts[0]);
+        initItemsList(themePath, themeConfig, newT, gl, "il", NULL);
+        newT->mainElems.first = newT->mainElems.last = gl;
+        newT->gamesItemsList = gl;
+
+        theme_element_t *al = initBasic(themePath, themeConfig, newT, "ail", ELEM_TYPE_ITEMS_LIST, 0, 0, ALIGN_NONE, 400, 306, SCALING_NONE, newT->textColor, newT->fonts[0]);
+        initItemsList(themePath, themeConfig, newT, al, "ail", NULL);
+        newT->appsMainElems.first = newT->appsMainElems.last = al;
+        newT->appsItemsList = al;
+    }
 
     newT->itemsList = newT->gamesItemsList;
 

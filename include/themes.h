@@ -98,6 +98,16 @@ typedef struct
     char *name;
 } theme_file_t;
 
+typedef struct
+{
+    int hasCustomBg;
+    GSTEXTURE bgTexture;
+    int hasBgOverlay;
+    u64 bgOverlayColor;
+    u64 borderColor;
+    int fontSlot;
+} theme_dialog_style_t;
+
 typedef struct theme
 {
     int useDefault;
@@ -124,6 +134,9 @@ typedef struct theme
 
     GSTEXTURE textures[TEXTURES_COUNT];
     int fonts[THM_MAX_FONTS]; //!< Storage of font handles for removal once not needed
+
+    theme_dialog_style_t dialogStyle;
+    void *opluiTheme;
 } theme_t;
 
 extern theme_t *gTheme;
@@ -134,6 +147,9 @@ void thmReloadScreenExtents(void);
 int thmAddElements(char *path, const char *separator, int forceRefresh);
 const char *thmGetValue(void);
 GSTEXTURE *thmGetTexture(unsigned int id);
+void thmDrawDialogBackground(void);
+int thmGetDialogFont(void);
+u64 thmGetDialogBorderColor(void);
 void thmEnd(void);
 
 // Indices are shifted in GUI, as we add the internal default theme at 0

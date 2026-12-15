@@ -110,6 +110,7 @@ typedef struct
     int depth;
     uint32_t instanceCounter;
     float animRate; // Per-frame exponential ease-out factor (0..1, 1.0 = instant)
+    float opacity;  // Inherited opacity multiplier from ancestors (0.0 .. 1.0)
 } RNRenderCtx;
 
 static void *opluiArenaMem = NULL;
@@ -178,9 +179,19 @@ static u64 rnColorToGS(RNColor c)
     return GS_SETREG_RGBA(c.r, c.g, c.b, a);
 }
 
+static uint8_t rnOpacityToByte(float op)
+{
+    int v = (int)(op * 255.0f + 0.5f);
+    if (v < 0)
+        v = 0;
+    if (v > 255)
+        v = 255;
+    return (uint8_t)v;
+}
+
 static Clay_Color rnColorToClay(RNColor c, uint8_t opacity)
 {
-    float op = (opacity > 0) ? ((float)opacity / 255.0f) : 1.0f;
+    float op = (float)opacity / 255.0f;
     Clay_Color out = {(float)c.r, (float)c.g, (float)c.b, (float)c.a * op};
     return out;
 }
@@ -613,10 +624,10 @@ static float rnStepRevealAnim(uint32_t key, float targetReveal, float rate)
 
 static uint8_t rnStepOpacityAnim(uint32_t key, uint8_t rawOpacity, float rate)
 {
-    float targetOp = (rawOpacity > 0) ? (float)rawOpacity : 255.0f;
+    float targetOp = (float)rawOpacity;
     RNAnimSlot *slot = rnGetAnimSlot(key);
     if (!slot)
-        return (uint8_t)targetOp;
+        return rawOpacity;
     if (!slot->hasOpacity) {
         slot->curOpacity = targetOp;
         slot->hasOpacity = 1;
@@ -624,8 +635,8 @@ static uint8_t rnStepOpacityAnim(uint32_t key, uint8_t rawOpacity, float rate)
         rnStepVal(&slot->curOpacity, targetOp, rate, 0.5f);
     }
     int v = (int)(slot->curOpacity + 0.5f);
-    if (v < 1)
-        v = 1;
+    if (v < 0)
+        v = 0;
     if (v > 255)
         v = 255;
     return (uint8_t)v;
@@ -1510,18 +1521,18 @@ static Clay_SizingAxis rnSizingFromStyle(uint8_t unit, float val, float flex, fl
     return CLAY_SIZING_FIT(0);
 }
 
-static uint8_t rnApplyStyleToDecl(Clay_ElementDeclaration *decl, const RNStyle *s, uint32_t animKey, float defaultAnimRate)
+static float rnApplyStyleToDecl(Clay_ElementDeclaration *decl, const RNStyle *s, uint32_t animKey, float defaultAnimRate, float parentOpacity)
 {
     memset(decl, 0, sizeof(*decl));
     if (!s)
-        return 255;
+        return parentOpacity;
 
     float rate = rnGetStyleAnimRate(s, defaultAnimRate);
     float targetSc = (s->scale > 0.0f) ? s->scale : 1.0f;
     float sc = targetSc;
     float wVal = s->width;
     float hVal = s->height;
-    uint8_t effOp = (s->opacity > 0) ? s->opacity : 255;
+    uint8_t selfOp = s->opacity;
 
     RNAnimSlot *slot = rnGetAnimSlot(animKey);
     if (slot) {
@@ -1558,7 +1569,7 @@ static uint8_t rnApplyStyleToDecl(Clay_ElementDeclaration *decl, const RNStyle *
             slot->hasH = 0;
         }
 
-        float targetOp = (float)effOp;
+        float targetOp = (float)selfOp;
         if (!slot->hasOpacity) {
             slot->curOpacity = targetOp;
             slot->hasOpacity = 1;
@@ -1566,14 +1577,17 @@ static uint8_t rnApplyStyleToDecl(Clay_ElementDeclaration *decl, const RNStyle *
             rnStepVal(&slot->curOpacity, targetOp, rate, 0.5f);
         }
         int opInt = (int)(slot->curOpacity + 0.5f);
-        if (opInt < 1)
-            opInt = 1;
+        if (opInt < 0)
+            opInt = 0;
         if (opInt > 255)
             opInt = 255;
-        effOp = (uint8_t)opInt;
+        selfOp = (uint8_t)opInt;
 
         slot->lastFrame = opluiAnimFrame;
     }
+
+    float effOpF = parentOpacity * ((float)selfOp / 255.0f);
+    uint8_t effOp = rnOpacityToByte(effOpF);
 
     decl->layout.sizing.width = rnSizingFromStyle(s->widthUnit, wVal, s->flex, sc);
     decl->layout.sizing.height = rnSizingFromStyle(s->heightUnit, hVal, s->flex, sc);
@@ -1634,7 +1648,7 @@ static uint8_t rnApplyStyleToDecl(Clay_ElementDeclaration *decl, const RNStyle *
         decl->border.width.top = s->borderTopWidth;
         decl->border.width.bottom = s->borderBottomWidth;
     }
-    return effOp;
+    return effOpF;
 }
 
 static const RNStyle *rnGetNodeStyle(RNThemeData *td, const RNNode *n, uint8_t state)
@@ -1762,7 +1776,8 @@ static void rnEmitNode(RNRenderCtx *ctx, int16_t nodeIdx)
                                               st->heightUnit != RN_UNIT_AUTO));
         if (needsBox) {
             Clay_ElementDeclaration tdecl;
-            op = rnApplyStyleToDecl(&tdecl, st, animKey, ctx->animRate);
+            float textOpF = rnApplyStyleToDecl(&tdecl, st, animKey, ctx->animRate, ctx->opacity);
+            op = rnOpacityToByte(textOpF);
             if (isRevealing) {
                 Clay_TextElementConfig mCfg = {.fontId = fnt, .lineHeight = lh};
                 Clay_StringSlice slice = {.length = txt.length, .chars = txt.chars, .baseChars = txt.chars};
@@ -1787,7 +1802,8 @@ static void rnEmitNode(RNRenderCtx *ctx, int16_t nodeIdx)
             }
         } else {
             float tRate = rnGetStyleAnimRate(st, ctx->animRate);
-            op = rnStepOpacityAnim(animKey, st ? st->opacity : 0, tRate);
+            uint8_t selfOp = rnStepOpacityAnim(animKey, st ? st->opacity : 255, tRate);
+            op = rnOpacityToByte(ctx->opacity * ((float)selfOp / 255.0f));
             RNAnimSlot *sl = rnGetAnimSlot(animKey);
             if (sl)
                 sl->lastFrame = opluiAnimFrame;
@@ -1803,9 +1819,9 @@ static void rnEmitNode(RNRenderCtx *ctx, int16_t nodeIdx)
     }
 
     Clay_ElementDeclaration decl;
-    uint8_t effOp = 255;
+    float effOpF = ctx->opacity;
     if (n->type != RN_PRESSABLE && !(n->type == RN_FLATLIST && n->dataSource != RN_DATA_DEVICES)) {
-        effOp = rnApplyStyleToDecl(&decl, st, animKey, ctx->animRate);
+        effOpF = rnApplyStyleToDecl(&decl, st, animKey, ctx->animRate, ctx->opacity);
         if (revealT < 0.99f && st && st->widthUnit == RN_UNIT_PX)
             decl.layout.sizing.width = CLAY_SIZING_FIXED(decl.layout.sizing.width.size.minMax.min * revealT);
     } else {
@@ -1813,9 +1829,10 @@ static void rnEmitNode(RNRenderCtx *ctx, int16_t nodeIdx)
     }
 
     if (n->type == RN_IMAGE) {
-        GSTEXTURE *tex = rnResolveImageTexture(ctx, n->imageSource, n->imageIdx);
-        RNImageDrawCmd *cmd = rnAllocImgCmd();
-        if (cmd && tex && tex->Mem) {
+        uint8_t effOp = rnOpacityToByte(effOpF);
+        GSTEXTURE *tex = (effOp > 0) ? rnResolveImageTexture(ctx, n->imageSource, n->imageIdx) : NULL;
+        RNImageDrawCmd *cmd = (effOp > 0 && tex && tex->Mem) ? rnAllocImgCmd() : NULL;
+        if (cmd) {
             cmd->tex = tex;
             cmd->resizeMode = st ? st->resizeMode : RN_RESIZE_CONTAIN;
             // If rounded corners were already baked into the cached texture on load, render as a single fast sprite
@@ -1863,7 +1880,9 @@ static void rnEmitNode(RNRenderCtx *ctx, int16_t nodeIdx)
             uint8_t savedDevFlags = ctx->deviceListFlags;
             int savedDevSlot = ctx->deviceSlot;
             int16_t savedGroup = ctx->focusGroup;
+            float savedOpacity = ctx->opacity;
             ctx->focusGroup = nodeIdx;
+            ctx->opacity = effOpF;
 
             decl.layout.layoutDirection = n->horizontal ? CLAY_LEFT_TO_RIGHT : CLAY_TOP_TO_BOTTOM;
             CLAY(CLAY_IDI("RNDevList", instId), decl) {
@@ -1901,6 +1920,7 @@ static void rnEmitNode(RNRenderCtx *ctx, int16_t nodeIdx)
             ctx->deviceListFlags = savedDevFlags;
             ctx->deviceSlot = savedDevSlot;
             ctx->focusGroup = savedGroup;
+            ctx->opacity = savedOpacity;
             ctx->depth--;
             return;
         }
@@ -1910,7 +1930,7 @@ static void rnEmitNode(RNRenderCtx *ctx, int16_t nodeIdx)
         menu_list_t *listMenu = opluiResolveFlatListMenu(ctx->menu, n->dataSource);
         int isListFocused = ((int32_t)nodeIdx == opluiFocusedNode);
         const RNStyle *flSt = rnGetNodeStyle(ctx->theme, n, isListFocused ? RN_STATE_FOCUS : RN_STATE_NORMAL);
-        rnApplyStyleToDecl(&decl, flSt, animKey, ctx->animRate);
+        effOpF = rnApplyStyleToDecl(&decl, flSt, animKey, ctx->animRate, ctx->opacity);
 
         if (isListFocused && gTheme && gTheme->itemsList && gTheme->itemsList->extended)
             ((items_list_t *)gTheme->itemsList->extended)->displayedItems = win;
@@ -1926,8 +1946,10 @@ static void rnEmitNode(RNRenderCtx *ctx, int16_t nodeIdx)
         submenu_list_t *savedItem = ctx->item;
         uint8_t savedState = ctx->visualState;
         uint8_t savedInFL = ctx->inFlatList;
+        float savedOpacity = ctx->opacity;
         ctx->menu = listMenu ? listMenu : savedMenu;
         ctx->inFlatList = 1;
+        ctx->opacity = effOpF;
 
         if (cols > 1 && !n->horizontal) {
             Clay_ElementId gridId = CLAY_IDI("RNFlatGrid", instId);
@@ -2217,6 +2239,7 @@ static void rnEmitNode(RNRenderCtx *ctx, int16_t nodeIdx)
         ctx->item = savedItem;
         ctx->visualState = savedState;
         ctx->inFlatList = savedInFL;
+        ctx->opacity = savedOpacity;
     } else if (n->type == RN_PRESSABLE) {
         Clay_ElementId touchId = CLAY_IDI("RNTouch", instId);
         uint8_t savedState = ctx->visualState;
@@ -2263,22 +2286,28 @@ static void rnEmitNode(RNRenderCtx *ctx, int16_t nodeIdx)
         }
 
         const RNStyle *tst = rnGetNodeStyle(ctx->theme, n, myState);
-        rnApplyStyleToDecl(&decl, tst, animKey, ctx->animRate);
+        effOpF = rnApplyStyleToDecl(&decl, tst, animKey, ctx->animRate, ctx->opacity);
+        float savedOpacity = ctx->opacity;
         ctx->visualState = myState;
+        ctx->opacity = effOpF;
         CLAY(touchId, decl) {
             rnEmitChildren(ctx, n->firstChild);
         }
         ctx->visualState = savedState;
+        ctx->opacity = savedOpacity;
     } else {
         // RN_VIEW: pure layout/visual container (never focusable; inherits parent visual state)
         int16_t savedGroup = ctx->focusGroup;
+        float savedOpacity = ctx->opacity;
         if (n->focusFlags & RN_FLAG_FOCUS_RESTORE)
             ctx->focusGroup = nodeIdx;
+        ctx->opacity = effOpF;
         Clay_ElementId viewId = CLAY_IDI("RNView", instId);
         CLAY(viewId, decl) {
             rnEmitChildren(ctx, n->firstChild);
         }
         ctx->focusGroup = savedGroup;
+        ctx->opacity = savedOpacity;
     }
 
     ctx->depth--;
@@ -2330,7 +2359,7 @@ static void rnExecuteRenderCommands(Clay_RenderCommandArray commands)
             case CLAY_RENDER_COMMAND_TYPE_TEXT: {
                 Clay_TextRenderData *t = &cmd->renderData.text;
                 int len = t->stringContents.length;
-                if (len <= 0)
+                if (len <= 0 || t->textColor.a <= 0.0f)
                     break;
                 if (len >= (int)sizeof(textBuf))
                     len = (int)sizeof(textBuf) - 1;
@@ -2428,6 +2457,7 @@ void opluiRenderScreen(int screenType, menu_list_t *selectedMenu, config_set_t *
     ctx.depth = 0;
     ctx.instanceCounter = 1;
     ctx.animRate = animRate;
+    ctx.opacity = 1.0f;
 
     rnEmitNode(&ctx, rootIdx);
 
@@ -2562,7 +2592,7 @@ void opluiRenderDefaultMain(menu_list_t *selectedMenu, config_set_t *itemConfig)
                 submenu_list_t *it = menuItem->pagestart ? menuItem->pagestart : menuItem->submenu;
                 if (!it) {
                     CLAY_TEXT(rnPoolString(_l(_STR_NO_ITEMS)), CLAY_TEXT_CONFIG({
-                        .textColor = rnColorToClay(colText, 0),
+                        .textColor = rnColorToClay(colText, 255),
                         .fontId = 0,
                         .lineHeight = 19,
                     }));
@@ -2577,7 +2607,7 @@ void opluiRenderDefaultMain(menu_list_t *selectedMenu, config_set_t *itemConfig)
                             },
                         }) {
                             CLAY_TEXT(rnPoolString(submenuItemGetText(&it->item)), CLAY_TEXT_CONFIG({
-                                .textColor = rnColorToClay(isSel ? colSel : colText, 0),
+                                .textColor = rnColorToClay(isSel ? colSel : colText, 255),
                                 .fontId = 0,
                                 .lineHeight = 18,
                                 .wrapMode = CLAY_TEXT_WRAP_NONE,
@@ -2636,7 +2666,7 @@ void opluiRenderDefaultMain(menu_list_t *selectedMenu, config_set_t *itemConfig)
 
                 if (gameIdText[0] != '\0') {
                     CLAY_TEXT(rnPoolString(gameIdText), CLAY_TEXT_CONFIG({
-                        .textColor = rnColorToClay(colText, 0),
+                        .textColor = rnColorToClay(colText, 255),
                         .fontId = 0,
                         .lineHeight = 18,
                     }));
@@ -2681,7 +2711,7 @@ void opluiRenderDefaultMain(menu_list_t *selectedMenu, config_set_t *itemConfig)
                         rnDefaultImage((uint32_t)(10 + hIdx), hIcon, NULL, 16.0f, 16.0f, RN_RESIZE_CONTAIN);
 
                     CLAY_TEXT(rnPoolString(_l(h->text_id)), CLAY_TEXT_CONFIG({
-                        .textColor = rnColorToClay(colText, 0),
+                        .textColor = rnColorToClay(colText, 255),
                         .fontId = 0,
                         .lineHeight = 18,
                     }));
@@ -2879,7 +2909,7 @@ void opluiRenderDefaultInfo(menu_list_t *selectedMenu, config_set_t *itemConfig)
                         },
                     }) {
                         CLAY_TEXT(rnFormatInfoAttr(itemConfig, labels[i], keys[i], suffixes[i]), CLAY_TEXT_CONFIG({
-                            .textColor = rnColorToClay(colText, 0),
+                            .textColor = rnColorToClay(colText, 255),
                             .fontId = 0,
                             .lineHeight = 18,
                             .wrapMode = CLAY_TEXT_WRAP_NONE,
@@ -2895,7 +2925,7 @@ void opluiRenderDefaultInfo(menu_list_t *selectedMenu, config_set_t *itemConfig)
                     },
                 }) {
                     CLAY_TEXT(rnFormatInfoAttr(itemConfig, "Description:", "Description", NULL), CLAY_TEXT_CONFIG({
-                        .textColor = rnColorToClay(colText, 0),
+                        .textColor = rnColorToClay(colText, 255),
                         .fontId = 0,
                         .lineHeight = 18,
                         .wrapMode = CLAY_TEXT_WRAP_WORDS,
@@ -2995,7 +3025,7 @@ void opluiRenderDefaultInfo(menu_list_t *selectedMenu, config_set_t *itemConfig)
                 if (runIcon && runIcon->Mem)
                     rnDefaultImage(60, runIcon, NULL, 16.0f, 16.0f, RN_RESIZE_CONTAIN);
                 CLAY_TEXT(rnPoolString(_l(_STR_RUN)), CLAY_TEXT_CONFIG({
-                    .textColor = rnColorToClay(colText, 0),
+                    .textColor = rnColorToClay(colText, 255),
                     .fontId = 0,
                     .lineHeight = 18,
                 }));
@@ -3012,7 +3042,7 @@ void opluiRenderDefaultInfo(menu_list_t *selectedMenu, config_set_t *itemConfig)
                 if (backIcon && backIcon->Mem)
                     rnDefaultImage(61, backIcon, NULL, 16.0f, 16.0f, RN_RESIZE_CONTAIN);
                 CLAY_TEXT(rnPoolString(_l(_STR_BACK)), CLAY_TEXT_CONFIG({
-                    .textColor = rnColorToClay(colText, 0),
+                    .textColor = rnColorToClay(colText, 255),
                     .fontId = 0,
                     .lineHeight = 18,
                 }));

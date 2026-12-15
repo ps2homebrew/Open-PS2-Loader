@@ -195,7 +195,7 @@ typedef struct __attribute__((packed))
 
     uint8_t borderRadius;
     uint8_t borderRadiusPct; // 0 = px, 1 = % (50 or 100 = circle)
-    uint8_t opacity;         // 0 = default (255), 1..255 = alpha
+    uint8_t opacity;         // 0 = transparent (0.0), 255 = opaque (1.0, default when omitted)
     uint8_t fontFamily;      // font slot 0..15
 
     uint8_t textAlign;     // 0 = left, 1 = center, 2 = right

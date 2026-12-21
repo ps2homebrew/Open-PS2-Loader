@@ -13,6 +13,7 @@
 #include "include/ioman.h"
 #include "include/lang.h"
 #include "include/themes.h"
+#include "include/oplui.h"
 #include "include/pad.h"
 #include "include/util.h"
 #include "include/config.h"
@@ -136,6 +137,7 @@ void guiInit(void)
     gGUILockSemaId = CreateSema(&gQueueSema);
 
     guiReloadScreenExtents();
+    opluiInit();
 
     // background texture - for perlin
     gBackgroundTex.Width = PLASMA_W;
@@ -164,6 +166,8 @@ void guiInit(void)
 
 void guiEnd()
 {
+    opluiEnd();
+
     if (gBackgroundTex.Mem)
         free(gBackgroundTex.Mem);
 
@@ -1400,15 +1404,23 @@ static void guiDrawOverlays()
     // are there any pending operations?
     int pending = ioHasPendingRequests();
     static int busyAlpha = 0x00; // Fully transparant
+    static int pendingFrames = 0;
 
     if (!pending) {
+        pendingFrames = 0;
         // Fade out
         if (busyAlpha > 0x00)
-            busyAlpha -= 0x02;
+            busyAlpha -= 0x04;
+        if (busyAlpha < 0x00)
+            busyAlpha = 0x00;
     } else {
-        // Fade in
-        if (busyAlpha < 0x80)
-            busyAlpha += 0x02;
+        // Only show loading icon if IO stays pending for >10 frames (~160ms), preventing brief idle flickers
+        if (pendingFrames < 20)
+            pendingFrames++;
+        if (pendingFrames > 10 && busyAlpha < 0x80)
+            busyAlpha += 0x04;
+        if (busyAlpha > 0x80)
+            busyAlpha = 0x80;
     }
 
     if (busyAlpha > 0x00)

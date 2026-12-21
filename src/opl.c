@@ -17,6 +17,7 @@
 #include "include/dia.h"
 #include "include/dialogs.h"
 #include "include/menusys.h"
+#include "include/oplui.h"
 #include "include/system.h"
 #include "include/debug.h"
 #include "include/config.h"
@@ -232,7 +233,8 @@ void moduleUpdateMenuInternal(opl_io_module_t *mod, int themeChanged, int langCh
     else {
         menuAddHint(&mod->menuItem, _STR_RUN, gSelectButton == KEY_CIRCLE ? CIRCLE_ICON : CROSS_ICON);
 
-        if (gTheme->infoElems.first)
+        int infoScreenType = (mod->support->mode == APP_MODE) ? OPLUI_SCREEN_APPS_INFO : OPLUI_SCREEN_INFO;
+        if (gTheme->infoElems.first || opluiHasScreen(infoScreenType))
             menuAddHint(&mod->menuItem, _STR_INFO, SQUARE_ICON);
 
         if (!(mod->support->flags & MODE_FLAG_NO_COMPAT) || gEnableWrite)
@@ -311,7 +313,12 @@ static void itemExecCircle(struct menu_item *curMenu)
 
 static void itemExecSquare(struct menu_item *curMenu)
 {
-    if (curMenu->current && gTheme->infoElems.first)
+    if (!curMenu->current)
+        return;
+
+    item_list_t *support = (item_list_t *)curMenu->userdata;
+    int infoScreenType = (support && support->mode == APP_MODE) ? OPLUI_SCREEN_APPS_INFO : OPLUI_SCREEN_INFO;
+    if (gTheme->infoElems.first || opluiHasScreen(infoScreenType))
         guiSwitchScreen(GUI_SCREEN_INFO);
 }
 

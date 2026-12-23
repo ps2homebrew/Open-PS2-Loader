@@ -313,14 +313,124 @@ static void bdmRenameGame(item_list_t *itemList, int id, char *newName)
     pDeviceData->ForceRefresh = 1;
 }
 
+// Use differences rather than potentially overflowing end-sector sums.
+static int bdmVmcOverlaps(const bd_fragment_t *a, const bd_fragment_t *list, unsigned int count)
+{
+    for (unsigned int i = 0; i < count; i++) {
+        const bd_fragment_t *b = &list[i];
+        if (a->sector <= b->sector ? b->sector - a->sector < a->count : a->sector - b->sector < b->count)
+            return 1;
+    }
+    return 0;
+}
+
+static int bdmMapVMC(int fd, const bdm_device_data_t *device, bdm_vmc_infos_t *card,
+                     const bdm_vmc_infos_t *other, const struct cdvdman_settings_bdm *disc)
+{
+    int iop_fd = ps2sdk_get_iop_fd(fd);
+    char driver[8] = {0};
+    int number = -1;
+    if (iop_fd < 0 || fileXioIoctl2(iop_fd, USBMASS_IOCTL_GET_DRIVERNAME, NULL, 0, driver, sizeof(driver) - 1) < 0 ||
+        strcmp(driver, device->bdmDriver) ||
+        fileXioIoctl2(iop_fd, USBMASS_IOCTL_GET_DEVICE_NUMBER, NULL, 0, &number, sizeof(number)) < 0 ||
+        number < 0 || number != device->massDeviceIndex)
+        return 1;
+
+    bdm_vmc_map_t *map = &card->map;
+    int n = fileXioIoctl2(iop_fd, USBMASS_IOCTL_GET_FRAGLIST, NULL, 0, map->frags, sizeof(map->frags));
+    if (n <= 0 || n > VMC_MAX_FRAGS)
+        return 2;
+
+    // Never let the in-game driver truncate an address on a write.
+    u64 limit = 1ULL << 32;
+    if (!strcmp(driver, "ata"))
+        limit = 1ULL << (device->bdmHddIsLBA48 ? 48 : 28);
+
+    u64 sectors = 0;
+    for (int i = 0; i < n; i++) {
+        const bd_fragment_t *f = &map->frags[i];
+        if (!f->sector || !f->count || f->sector >= limit || f->count > limit - f->sector ||
+            bdmVmcOverlaps(f, map->frags, i) ||
+            bdmVmcOverlaps(f, disc->frags, disc->fragfile[0].frag_count) ||
+            (other->active && bdmVmcOverlaps(f, other->map.frags, other->map.count)))
+            return 1;
+        sectors += f->count;
+    }
+    if (sectors != card->specs.card_size)
+        return 1;
+
+    map->count = n;
+    card->active = 1;
+    return 0;
+}
+
+static int bdmPrepareVMC(const bdm_device_data_t *device, const struct cdvdman_settings_bdm *disc, config_set_t *configSet)
+{
+    // Keep both maps off the EE thread stack and only patch the IRX after all
+    // checks and prompts so cancelling a launch leaves both markers intact.
+    static bdm_vmc_infos_t cards[2];
+    memset(cards, 0, sizeof(cards));
+
+    for (int slot = 0; slot < 2; slot++) {
+        char name[32], path[256];
+        configGetVMC(configSet, name, sizeof(name), slot);
+        if (!name[0])
+            continue;
+
+        bdm_vmc_infos_t *card = &cards[slot];
+        vmc_superblock_t sb;
+        int error = 1;
+        int mb = sysCheckVMC(device->bdmPrefix, "/", name, 0, &sb);
+        if (mb >= 8 && mb <= 64 && !(mb & (mb - 1)) && sb.page_size == 512 && sb.pages_per_cluster == 2 &&
+            sb.clusters_per_card == (u32)mb * 1024 && sb.pages_per_block >= 16 && sb.pages_per_block <= 64 &&
+            !(sb.pages_per_block & (sb.pages_per_block - 1))) {
+            card->flags = sb.mc_flag | 0x100;
+            card->specs.page_size = sb.page_size;
+            card->specs.block_size = sb.pages_per_block;
+            card->specs.card_size = sb.pages_per_cluster * sb.clusters_per_card;
+
+            snprintf(path, sizeof(path), "%sVMC/%s.bin", device->bdmPrefix, name);
+            int fd = open(path, O_RDONLY);
+            if (fd >= 0) {
+                if (lseek64(fd, 0, SEEK_END) == (u64)mb * 1048576)
+                    error = bdmMapVMC(fd, device, card, &cards[1 - slot], disc);
+                close(fd);
+            }
+        }
+        if (error) {
+            memset(card, 0, sizeof(*card));
+            if (gAutoLaunchBDMGame == NULL) {
+                char message[256];
+                snprintf(message, sizeof(message), error == 2 ? _l(_STR_ERR_VMC_FRAGMENTED_CONTINUE) : _l(_STR_ERR_VMC_CONTINUE), name, slot + 1);
+                if (!guiMsgBox(message, 1, NULL))
+                    return -1;
+            }
+        }
+    }
+
+    if (!cards[0].active && !cards[1].active)
+        return 0;
+
+    u8 *module = (u8 *)bdm_mcemu_irx;
+    for (unsigned int i = 0; i + sizeof(cards) <= size_bdm_mcemu_irx; i += 4) {
+        u32 first, second;
+        memcpy(&first, module + i, sizeof(first));
+        memcpy(&second, module + i + sizeof(cards[0]), sizeof(second));
+        if (first == 0xC0DEFAC0 && second == 0xC0DEFAC1) {
+            memcpy(module + i, cards, sizeof(cards));
+            return size_bdm_mcemu_irx;
+        }
+    }
+    guiMsgBox(_l(_STR_ERR_FILE_INVALID), 0, NULL);
+    return -1;
+}
+
 void bdmLaunchGame(item_list_t *itemList, int id, config_set_t *configSet)
 {
     int i, fd, iop_fd, index, compatmask = 0;
     int EnablePS2Logo = 0;
     int result;
     u64 isoTotalBytes = 0;
-    u64 startingLBA;
-    unsigned int startCluster;
     char partname[256], filename[32];
     base_game_info_t *game;
     struct cdvdman_settings_bdm *settings;
@@ -337,80 +447,6 @@ void bdmLaunchGame(item_list_t *itemList, int id, config_set_t *configSet)
         game = gAutoLaunchBDMGame;
     }
 
-    char vmc_name[32], vmc_path[256], have_error = 0;
-    int vmc_id, size_mcemu_irx = 0;
-    bdm_vmc_infos_t bdm_vmc_infos;
-    vmc_superblock_t vmc_superblock;
-
-    for (vmc_id = 0; vmc_id < 2; vmc_id++) {
-        memset(&bdm_vmc_infos, 0, sizeof(bdm_vmc_infos_t));
-        configGetVMC(configSet, vmc_name, sizeof(vmc_name), vmc_id);
-        if (vmc_name[0]) {
-            have_error = 1;
-            int vmcSizeInMb = sysCheckVMC(pDeviceData->bdmPrefix, "/", vmc_name, 0, &vmc_superblock);
-            if (vmcSizeInMb > 0) {
-                bdm_vmc_infos.flags = vmc_superblock.mc_flag & 0xFF;
-                bdm_vmc_infos.flags |= 0x100;
-                bdm_vmc_infos.specs.page_size = vmc_superblock.page_size;
-                bdm_vmc_infos.specs.block_size = vmc_superblock.pages_per_block;
-                bdm_vmc_infos.specs.card_size = vmc_superblock.pages_per_cluster * vmc_superblock.clusters_per_card;
-
-                sprintf(vmc_path, "%sVMC/%s.bin", pDeviceData->bdmPrefix, vmc_name);
-
-                fd = open(vmc_path, O_RDONLY);
-                if (fd >= 0) {
-                    iop_fd = ps2sdk_get_iop_fd(fd);
-                    if (fileXioIoctl2(iop_fd, USBMASS_IOCTL_GET_LBA, NULL, 0, &startingLBA, sizeof(startingLBA)) == 0 && (startCluster = (unsigned int)fileXioIoctl(iop_fd, USBMASS_IOCTL_GET_CLUSTER, vmc_path)) != 0) {
-
-                        // VMC only supports 32bit LBAs at the moment, so if the starting LBA + size of the VMC crosses the 32bit boundary
-                        // just report the VMC as being fragmented to prevent file system corruption.
-                        int vmcSectorCount = vmcSizeInMb * ((1024 * 1024) / 512); // size in MB * sectors per MB
-                        if (startingLBA + vmcSectorCount > 0x100000000) {
-                            LOG("BDMSUPPORT VMC bad LBA range\n");
-                            have_error = 2;
-                        }
-                        // Check VMC cluster chain for fragmentation (write operation can cause damage to the filesystem).
-                        else if (fileXioIoctl(iop_fd, USBMASS_IOCTL_CHECK_CHAIN, "") == 1) {
-                            LOG("BDMSUPPORT Cluster Chain OK\n");
-                            have_error = 0;
-                            bdm_vmc_infos.active = 1;
-                            bdm_vmc_infos.start_sector = startingLBA;
-                            LOG("BDMSUPPORT VMC slot %d start: 0x%08x%08x\n", vmc_id, ((u32 *)&startingLBA)[1], ((u32 *)&startingLBA)[0]);
-                        } else {
-                            LOG("BDMSUPPORT Cluster Chain NG\n");
-                            have_error = 2;
-                        }
-                    }
-
-                    close(fd);
-                }
-            }
-        }
-
-        if (gAutoLaunchBDMGame == NULL) {
-            if (have_error) {
-                char error[256];
-                if (have_error == 2) // VMC file is fragmented
-                    snprintf(error, sizeof(error), _l(_STR_ERR_VMC_FRAGMENTED_CONTINUE), vmc_name, (vmc_id + 1));
-                else
-                    snprintf(error, sizeof(error), _l(_STR_ERR_VMC_CONTINUE), vmc_name, (vmc_id + 1));
-                if (!guiMsgBox(error, 1, NULL)) {
-                    return;
-                }
-            }
-        } else
-            LOG("VMC error\n");
-
-        for (i = 0; i < size_bdm_mcemu_irx; i++) {
-            if (((u32 *)&bdm_mcemu_irx)[i] == (0xC0DEFAC0 + vmc_id)) {
-                if (bdm_vmc_infos.active)
-                    size_mcemu_irx = size_bdm_mcemu_irx;
-                memcpy(&((u32 *)&bdm_mcemu_irx)[i], &bdm_vmc_infos, sizeof(bdm_vmc_infos_t));
-                break;
-            }
-        }
-    }
-
     void *irx = NULL;
     int irx_size = 0;
     if (!strcmp(pDeviceData->bdmDriver, "ata") && strlen(pDeviceData->bdmDriver) == 3) {
@@ -422,9 +458,9 @@ void bdmLaunchGame(item_list_t *itemList, int id, config_set_t *configSet)
     }
 
     compatmask = sbPrepare(game, configSet, irx_size, irx, &index);
-    settings = (struct cdvdman_settings_bdm *)((u8 *)irx + index);
-    if (settings == NULL)
+    if (compatmask < 0)
         return;
+    settings = (struct cdvdman_settings_bdm *)((u8 *)irx + index);
 #pragma GCC diagnostic push
 #pragma GCC diagnostic ignored "-Wstringop-overflow"
     memset(&settings->frags[0], 0, sizeof(bd_fragment_t) * BDM_MAX_FRAGS);
@@ -441,7 +477,6 @@ void bdmLaunchGame(item_list_t *itemList, int id, config_set_t *configSet)
         // Open file
         sbCreatePath(game, partname, pDeviceData->bdmPrefix, "/", i);
         fd = open(partname, O_RDONLY);
-        iop_fd = ps2sdk_get_iop_fd(fd);
         if (fd < 0) {
             sbUnprepare(&settings->common);
             guiMsgBox(_l(_STR_ERR_FILE_INVALID), 0, NULL);
@@ -449,8 +484,9 @@ void bdmLaunchGame(item_list_t *itemList, int id, config_set_t *configSet)
         }
 
         // Get fragment list
+        iop_fd = ps2sdk_get_iop_fd(fd);
         int iFragCount = fileXioIoctl2(iop_fd, USBMASS_IOCTL_GET_FRAGLIST, NULL, 0, (void *)&settings->frags[iTotalFragCount], sizeof(bd_fragment_t) * (BDM_MAX_FRAGS - iTotalFragCount));
-        if (iFragCount > BDM_MAX_FRAGS) {
+        if (iFragCount <= 0 || iFragCount > BDM_MAX_FRAGS - iTotalFragCount) {
             // Too many fragments
             close(fd);
             sbUnprepare(&settings->common);
@@ -466,6 +502,12 @@ void bdmLaunchGame(item_list_t *itemList, int id, config_set_t *configSet)
             EnablePS2Logo = CheckPS2Logo(fd, 0);
 
         close(fd);
+    }
+
+    int size_mcemu_irx = bdmPrepareVMC(pDeviceData, settings, configSet);
+    if (size_mcemu_irx < 0) {
+        sbUnprepare(&settings->common);
+        return;
     }
 
     // Initialize layer 1 information.

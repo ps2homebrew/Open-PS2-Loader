@@ -6,14 +6,17 @@
 #define BDM_MODE_UPDATE_DELAY MENU_UPD_DELAY_GENREFRESH
 
 #include "include/mcemu.h"
+#include "modules/mcemu/bdm_map.h"
 
 typedef struct
 {
     int active;       /* Activation flag */
-    u64 start_sector; /* Start sector of vmc file */
     int flags;        /* Card flag */
     vmc_spec_t specs; /* Card specifications */
+    bdm_vmc_map_t map;
 } bdm_vmc_infos_t;
+
+_Static_assert(sizeof(bdm_vmc_infos_t) == 20 + 12 * VMC_MAX_FRAGS, "BDM VMC layout mismatch");
 
 #define MAX_BDM_DEVICES 5
 

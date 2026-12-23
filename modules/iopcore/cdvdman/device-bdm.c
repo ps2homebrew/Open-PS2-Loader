@@ -186,8 +186,6 @@ int bdm_writeSector(u64 lba, unsigned short int nsectors, const unsigned char *b
 
     WaitSema(bdm_io_sema);
     int result = (g_bd && g_bd->sectorSize == 512 && g_bd->write) ? g_bd->write(g_bd, lba, buffer, nsectors) : -1;
-    if (result == nsectors && g_bd->flush)
-        g_bd->flush(g_bd);
     SignalSema(bdm_io_sema);
     return result;
 }

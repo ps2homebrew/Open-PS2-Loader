@@ -4,6 +4,9 @@
 #include "include/config.h"
 #include "include/dia.h"
 
+// dia.h -> opl.h -> menusys.h is a circular include, so struct UIItem may not be declared yet
+struct UIItem;
+
 /// a single submenu item
 typedef struct submenu_item
 {

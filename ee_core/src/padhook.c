@@ -483,7 +483,9 @@ void IGR_Exit(s32 exit_code)
 // IGR VBLANK_END interrupt handler install to monitor combo trick in pad data aera
 static int IGR_Intc_Handler(int cause)
 {
-    USE_LOCAL_EECORE_CONFIG;
+#ifdef IGS
+    USE_LOCAL_EECORE_CONFIG; // only needed for the IGS combo check below
+#endif
     int i;
     u8 pad_pos_state, pad_pos_frame, pad_pos_combo1, pad_pos_combo2;
 
